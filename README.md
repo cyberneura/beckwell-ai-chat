@@ -35,6 +35,12 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 
 - `types.ts`: 画面に並べる項目 (`Item`)、画面への口 (`ChatHost`)、プロトコル (`ChatProtocol`)
 - `questions.ts`: Claude Code の AskUserQuestion の解釈と答えの組み立て
+- `claude-commands.ts`: Claude Code の対話画面だけのコマンド (`/remote-control` (`/rc`)・`/sandbox`・`/status`・
+  `/permissions`・`/plan`) の入力の解釈と、結果の Markdown。コマンドと結果は `command` の項目 (ターンの区切りにならない) で並ぶ。stream-json に送ると `isn't available in this environment`
+  としか返らないので、`createClaudeProtocol` が control_request で代わりに行う。使うアプリは、`ChatProtocol.hostCommands`
+  を補完に足し、送る前に `runCommand` を呼ぶ (`{ ok }` が返れば行った。null なら普通のメッセージ。busy にはしない。`ok` が false なら、コマンドを待つ間に溜めた指示を自動では送らない)。Remote Control の状態は
+  `ChatHost.setRemoteControl`、権限のモードは `setPermissionMode` で届く。`/sandbox on` / `off` は Claude Code の中から
+  変えられないので、`ChatHost.setSandbox` を持つアプリだけが行う (無ければ案内だけ)。どれも任意で、使わないアプリは今までどおり
 - `claude-sessions.ts`: Claude Code がディスクに残したセッションの記録の解釈 (過去のセッションの続き)
 - `markdown.ts`: 答えの Markdown を、画面に差し込める HTML にする (marked + DOMPurify)
 - `copy.ts`: コードブロックのコピーボタン

@@ -1,4 +1,17 @@
 // Claude Code の stream-json (`claude -p --input-format stream-json --output-format stream-json`) の解釈
+import {
+  CLAUDE_HOST_COMMANDS,
+  OFF_WORDS,
+  ON_WORDS,
+  formatPermissionRules,
+  formatRemoteControl,
+  formatSandbox,
+  formatStatus,
+  httpsUrl,
+  codeSpan,
+  parseHostCommand,
+  type HostCommand,
+} from './claude-commands.ts';
 import { parseHistory, parseSessionList, userText } from './claude-sessions.ts';
 import { parseQuestions } from './questions.ts';
 import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type QuestionItem } from './types.ts';
@@ -7,6 +20,12 @@ import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtoc
 const INITIALIZE_REQUEST_ID = 'initialize';
 const SET_MODEL_REQUEST_PREFIX = 'set-model-';
 const INTERRUPT_REQUEST_PREFIX = 'interrupt-';
+// コマンドの control_request。Remote Control の 2 つは、永続セッションの再生で届いた応答からも状態を戻せるよう、ID で見分ける
+const COMMAND_REQUEST_PREFIX = 'command-';
+const REMOTE_CONTROL_ON_PREFIX = 'command-rc-on-';
+const REMOTE_CONTROL_OFF_PREFIX = 'command-rc-off-';
+// これを過ぎても応答が無ければ諦める (Remote Control の接続は 1 秒ほど)
+export const COMMAND_TIMEOUT_MS = 60_000;
 
 const LOCAL_COMMAND_OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/;
 
@@ -35,6 +54,131 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   const sentBefore: string[] = [];
   // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
   let interruptRequestId: string | null = null;
+  // コマンドの control_request の、応答を待っているもの (request_id → 応答を受け取る関数)
+  const pendingCommands = new Map<string, (response: any) => void>();
+  // 永続セッションでは、前の接続の応答が再生されるので、ID は接続をまたいで重ならないようにする
+  const commandIdBase = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  let nextCommandId = 1;
+  let remoteControl: { state: string; url: string | null } | null = null;
+  let permissionMode: string | null = null;
+  // /plan の前のモード。/plan off で戻す
+  let modeBeforePlan: string | null = null;
+  // 前のコマンド。コマンドは 1 つずつ行う (Claude Code は前の要求の完了を待たずに次を処理するので、
+  // /rc の直後の /rc off が先に済んでから接続が成立する、/plan の応答の前の /plan off を捨てる、といったことが起きる)
+  let commandChain: Promise<unknown> = Promise.resolve();
+  let nextCommandItemId = 1;
+  // 取り下げられた権限確認・質問の request_id
+  const cancelledRequests = new Set<string>();
+
+  function setRemoteControl(value: { state: string; url: string | null } | null) {
+    remoteControl = value;
+    host.setRemoteControl?.(value);
+  }
+
+  function setPermissionMode(mode: unknown) {
+    if (typeof mode !== 'string' || !mode || mode === permissionMode) return;
+    permissionMode = mode;
+    host.setPermissionMode?.(mode);
+  }
+
+  // control_request を送り、応答 (control_response の response) を待つ。送れなかった時と時間切れは error の形で返す
+  function request(prefix: string, body: Record<string, unknown>): Promise<any> {
+    const requestId = `${prefix}${commandIdBase}-${nextCommandId++}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pendingCommands.delete(requestId)) resolve({ subtype: 'error', error: 'No response from Claude Code' });
+      }, COMMAND_TIMEOUT_MS);
+      pendingCommands.set(requestId, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
+      host.write({ type: 'control_request', request_id: requestId, request: body }).then((written) => {
+        if (written || !pendingCommands.delete(requestId)) return;
+        clearTimeout(timer);
+        resolve({ subtype: 'error', error: 'Could not send the request' });
+      });
+    });
+  }
+
+  // 今行っているコマンドが失敗したか (コマンドは 1 つずつ行うので、1 つの変数でよい)
+  let commandFailed = false;
+
+  // 応答がエラーなら注記を出して null
+  function successBody(response: any, what: string): any | null {
+    if (response?.subtype === 'success') return response.response ?? {};
+    commandFailed = true;
+    host.note(`${what}: ${stringifyContent(response?.error ?? 'error')}`, 'error');
+    return null;
+  }
+
+  function failed(output: string): string {
+    commandFailed = true;
+    return output;
+  }
+
+  // 各コマンドは、結果の Markdown を返す (何も出さない時は空文字。失敗は注記を出して空文字)
+  async function remoteControlCommand(args: string): Promise<string> {
+    if (OFF_WORDS.has(args.toLowerCase())) {
+      const body = successBody(await request(REMOTE_CONTROL_OFF_PREFIX, { subtype: 'remote_control', enabled: false }), 'Could not disconnect Remote Control');
+      return body ? 'Remote Control disconnected.' : '';
+    }
+    // 繋がっている時に名前なしで送られたら、繋ぎ直さずに URL を出す
+    if (remoteControl?.url && !args) return formatRemoteControl({ session_url: remoteControl.url }, true);
+    // 応答の前から繋いでいるものとして知らせる (アプリが、応答を待つ間に閉じたタブの永続セッションを未使用として終わらせないように)
+    const before = remoteControl;
+    setRemoteControl({ state: before?.state ?? 'connecting', url: before?.url ?? null });
+    const body = successBody(
+      await request(REMOTE_CONTROL_ON_PREFIX, { subtype: 'remote_control', enabled: true, ...(args ? { name: args } : {}) }),
+      'Could not start Remote Control',
+    );
+    if (!body) setRemoteControl(before);
+    return body ? formatRemoteControl(body, false) : '';
+  }
+
+  async function sandboxCommand(args: string): Promise<string> {
+    const word = args.toLowerCase();
+    if (ON_WORDS.has(word) || OFF_WORDS.has(word)) {
+      if (!host.setSandbox) return failed('Change the sandbox with `/sandbox` in the terminal.');
+      // 起動し直すまで待たない (待つと、その間の後続のコマンドが全部止まる)。結果と失敗はアプリが出す
+      void host.setSandbox(ON_WORDS.has(word)).catch(() => {});
+      return '';
+    }
+    if (args) return failed('Usage: `/sandbox [on|off]`');
+    const body = successBody(await request(COMMAND_REQUEST_PREFIX, { subtype: 'get_sandbox_dialog' }), 'Could not read the sandbox settings');
+    return body ? formatSandbox(body, Boolean(host.setSandbox)) : '';
+  }
+
+  async function planCommand(args: string): Promise<string> {
+    const off = OFF_WORDS.has(args.toLowerCase());
+    if (args && !off) return failed('Usage: `/plan [off]`');
+    if (off ? permissionMode !== 'plan' : permissionMode === 'plan') return off ? 'Not in plan mode.' : 'Already in plan mode.';
+    const mode = off ? modeBeforePlan || 'default' : 'plan';
+    const previous = permissionMode;
+    const body = successBody(await request(COMMAND_REQUEST_PREFIX, { subtype: 'set_permission_mode', mode }), 'Could not change the permission mode');
+    if (!body) return '';
+    if (!off) modeBeforePlan = previous;
+    setPermissionMode(body.mode ?? mode);
+    return off ? `Left plan mode (${codeSpan(permissionMode ?? mode)}).` : 'Plan mode on. Send `/plan off` to leave it.';
+  }
+
+  async function runHostCommand(command: HostCommand): Promise<string> {
+    switch (command.name) {
+      case 'remote-control':
+        return remoteControlCommand(command.args);
+      case 'sandbox':
+        return sandboxCommand(command.args);
+      case 'plan':
+        return planCommand(command.args);
+      case 'status': {
+        const body = successBody(await request(COMMAND_REQUEST_PREFIX, { subtype: 'get_status' }), 'Could not read the status');
+        return body ? formatStatus(body) : '';
+      }
+      case 'permissions': {
+        const body = successBody(await request(COMMAND_REQUEST_PREFIX, { subtype: 'list_permission_rules' }), 'Could not read the permission rules');
+        return body ? formatPermissionRules(body, permissionMode) : '';
+      }
+    }
+  }
 
   // 現在のターンのストリーミング中の項目。差分は最後のブロックに足し、
   // 最終的な assistant メッセージは最初の未確定ブロックから順に確定させる
@@ -150,6 +294,25 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
 
   function handleControlResponse(response: any) {
     const requestId = String(response?.request_id ?? '');
+    if (requestId.startsWith(COMMAND_REQUEST_PREFIX)) {
+      // Remote Control の状態は、再生された前の接続の応答からも戻す (claude は繋いだまま動いている)。
+      // この接続で時間切れにした要求の、遅れて届いた応答では変えない (その後の /rc off で切った状態を覆さない)
+      // 前の接続 (永続セッション) の要求の応答は、再生の後に届いても反映する (ID の基数が違う)
+      const current = pendingCommands.has(requestId) || replaying || !requestId.includes(commandIdBase);
+      if (!current) {
+        // 何もしない
+      } else if (response.subtype === 'success' && requestId.startsWith(REMOTE_CONTROL_ON_PREFIX)) {
+        setRemoteControl({ state: remoteControl?.state ?? 'connected', url: httpsUrl(response.response?.session_url) });
+      } else if (response.subtype === 'success' && requestId.startsWith(REMOTE_CONTROL_OFF_PREFIX)) {
+        setRemoteControl(null);
+      }
+      const resolve = pendingCommands.get(requestId);
+      if (resolve) {
+        pendingCommands.delete(requestId);
+        resolve(response);
+      }
+      return;
+    }
     if (requestId.startsWith(INTERRUPT_REQUEST_PREFIX)) {
       if (response.subtype === 'error' && requestId === interruptRequestId) {
         interrupting = false;
@@ -180,6 +343,19 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         .filter((model: any) => typeof model?.value === 'string' && model.value && model.value !== 'default')
         .map((model: any) => ({ value: model.value, label: String(model.displayName ?? model.value) })),
     );
+    setPermissionMode(result.current_permission_mode);
+  }
+
+  // bridge_state: Remote Control の接続の状態 (ready → connected。failed / policy_disabled は繋がっていない)
+  function handleBridgeState(event: any) {
+    const state = typeof event.state === 'string' ? event.state : '';
+    if (!state) return;
+    if (state === 'failed' || state === 'policy_disabled') {
+      setRemoteControl(null);
+      host.note(`Remote Control ${state === 'failed' ? 'failed' : 'is disabled by policy'}${event.detail ? `: ${stringifyContent(event.detail)}` : ''}`, 'error');
+      return;
+    }
+    setRemoteControl({ state, url: remoteControl?.url ?? null });
   }
 
   // 続きから始めるセッションの、それまでの会話を画面に並べる (stream-json は過去の会話を送ってこない)
@@ -223,6 +399,33 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       return parseSessionList(await options.readClaudeSessions(null));
     },
 
+    hostCommands: CLAUDE_HOST_COMMANDS,
+
+    async runCommand(text: string) {
+      const command = parseHostCommand(text);
+      if (!command) return null;
+      const id = `${commandIdBase}-${nextCommandItemId++}`;
+      host.push({ kind: 'command', id, command: text.trim(), output: null });
+      host.scrollToBottom();
+      let output = '';
+      let ok = false;
+      const run = commandChain.then(async () => {
+        commandFailed = false;
+        const result = await runHostCommand(command);
+        ok = !commandFailed;
+        return result;
+      });
+      commandChain = run.catch(() => {});
+      try {
+        output = await run;
+      } finally {
+        const item = host.items.find((i) => i.kind === 'command' && i.id === id);
+        if (item?.kind === 'command') item.output = output;
+        host.scrollToBottom();
+      }
+      return { ok };
+    },
+
     handleMessage(event: any) {
       switch (event.type) {
         case 'system':
@@ -233,6 +436,11 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
               detail: `${event.tools?.length ?? 0} tools`,
             });
             if (event.cwd) host.setWorkingDirectory(event.cwd);
+            setPermissionMode(event.permissionMode);
+          } else if (event.subtype === 'status') {
+            setPermissionMode(event.permissionMode);
+          } else if (event.subtype === 'bridge_state') {
+            handleBridgeState(event);
           }
           break;
         case 'stream_event':
@@ -295,6 +503,16 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         case 'control_request':
           handleControlRequest(event);
           break;
+        // 権限確認や質問を、エージェントが取り下げた (Remote Control で別の端末から答えた時など)。答えられないように閉じる
+        case 'control_cancel_request': {
+          const target = host.items.find(
+            (item) => (item.kind === 'permission' || item.kind === 'question') && String(item.requestId) === String(event.request_id) && !item.decision,
+          );
+          if (target?.kind === 'permission' || target?.kind === 'question') target.decision = 'cancelled';
+          // 返事を書いている途中に取り下げられた時は、書き込みに失敗しても返事待ちに戻さない
+          cancelledRequests.add(String(event.request_id));
+          break;
+        }
         case 'rate_limit_event': {
           // 5 時間枠が無いアカウントには five_hour が届かない。届いた枠だけを出す (無い枠を 0% と出さない)
           const windows = event.rate_limit_info?.unifiedWindows;
@@ -387,8 +605,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         type: 'control_response',
         response: { subtype: 'success', request_id: item.requestId, response },
       });
-      // 応答が届かないと Claude Code は待ち続けるので、もう一度押せるように戻す
-      if (!written) item.decision = null;
+      // 応答が届かないと Claude Code は待ち続けるので、もう一度押せるように戻す (取り下げられていれば閉じたまま)
+      if (!written) item.decision = cancelledRequests.has(String(item.requestId)) ? 'cancelled' : null;
     },
 
     async answerQuestion(item: QuestionItem, answers: Record<string, string> | null) {
@@ -399,7 +617,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         type: 'control_response',
         response: { subtype: 'success', request_id: item.requestId, response },
       });
-      if (!written) item.decision = null;
+      if (!written) item.decision = cancelledRequests.has(String(item.requestId)) ? 'cancelled' : null;
     },
   };
 }
