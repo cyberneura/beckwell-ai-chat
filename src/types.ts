@@ -10,11 +10,15 @@ export type Item =
   | { kind: 'question'; requestId: string | number; input: Record<string, unknown>; title: string; questions: Question[]; decision: QuestionDecision | null; answers: Record<string, string> }
   // at はターンが終わった時刻 (ミリ秒)。再生した過去の出力では分からないので null
   | { kind: 'result'; summary: string; at: number | null; finalText?: string }
-  | { kind: 'note'; text: string; level: NoteLevel };
+  | { kind: 'note'; text: string; level: NoteLevel }
+  // アプリの側で行ったコマンド (ChatProtocol.runCommand) と、その結果の Markdown。output は終わるまで null。
+  // 利用者のメッセージ (user) と違い、ターンの区切りにならない (応答の途中に送られても、ストリーミング中の項目を切らない)
+  | { kind: 'command'; id: string; command: string; output: string | null };
 
-export type PermissionDecision = 'allow' | 'deny';
+// cancelled は、エージェントが要求を取り下げた (Claude の control_cancel_request。Remote Control で別の端末から答えた時など)
+export type PermissionDecision = 'allow' | 'deny' | 'cancelled';
 export type PermissionItem = Extract<Item, { kind: 'permission' }>;
-export type QuestionDecision = 'answered' | 'declined';
+export type QuestionDecision = 'answered' | 'declined' | 'cancelled';
 export type QuestionItem = Extract<Item, { kind: 'question' }>;
 
 // 質問 1 つ。choice は選択肢から選ぶ (自由記述もできる)。text / number は入力欄だけ
@@ -100,7 +104,17 @@ export type ChatHost = {
   restart(note: string): void;
   // 中止の要求をエージェントが断った時に呼ぶ。理由を出し、Stop を押し直せる状態に戻す
   interruptFailed(message: string): void;
+  // 以下は runCommand を使うアプリだけが持つ (Claude)
+  // Remote Control の状態。切れている時は null。state は Claude Code の bridge_state (ready / connected / failed など)
+  setRemoteControl?(remoteControl: RemoteControlState | null): void;
+  // 権限のモード (default / auto / plan / acceptEdits など)。分からない時は null
+  setPermissionMode?(mode: string | null): void;
+  // /sandbox on / off。設定は Claude Code の外 (設定ファイル) でしか変えられないので、アプリに任せる。
+  // 無ければ、変える方法を案内するだけ
+  setSandbox?(enabled: boolean): Promise<void>;
 };
+
+export type RemoteControlState = { state: string; url: string | null };
 
 // エージェントごとの通信の解釈
 export type ChatProtocol = {
@@ -119,6 +133,13 @@ export type ChatProtocol = {
   answerQuestion?(item: QuestionItem, answers: Record<string, string> | null): Promise<void>;
   // 起動したままモデルを切り替える (できないエージェントには無い)。空文字は既定のモデル
   setModel?(model: string): Promise<void>;
+  // エージェントに送らずにアプリの側で行うスラッシュコマンド (補完に足す)
+  hostCommands?: SlashCommand[];
+  // text がそのコマンドなら行って結果を返す (busy にはしない。応答の途中でも行える)。
+  // コマンドと結果は command の項目として並べる (利用者のメッセージの項目は作らない)。そうでなければ何もせず null
+  // 結果の ok は、コマンドが失敗した (エージェントが断った、時間切れ、使い方の誤り) 時に false。
+  // アプリは、コマンドを待つ間に溜めた指示を、失敗したら自動では送らない (/plan に失敗したのに、plan のつもりの指示を前のモードで送らない)
+  runCommand?(text: string): Promise<{ ok: boolean } | null>;
   // 応答の途中のターンを中止する。プロセスは残し、続けてメッセージを送れる状態に戻す。
   // ターンの終わりが届くと busy が解ける。要求を送れなかった時は false
   interrupt(): Promise<boolean>;
