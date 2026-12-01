@@ -110,7 +110,8 @@ export type ChatHost = {
   // 権限のモード (default / auto / plan / acceptEdits など)。分からない時は null
   setPermissionMode?(mode: string | null): void;
   // /sandbox on / off。設定は Claude Code の外 (設定ファイル) でしか変えられないので、アプリに任せる。
-  // 無ければ、変える方法を案内するだけ
+  // 無ければ、変える方法を案内するだけ。プロトコルは完了を待たない (待つと後続のコマンドが止まる) ので、
+  // runCommand の ok はこの成否を含まない。断った時と失敗した時に溜めた指示を送らないのは、アプリの役目
   setSandbox?(enabled: boolean): Promise<void>;
 };
 
@@ -137,7 +138,8 @@ export type ChatProtocol = {
   hostCommands?: SlashCommand[];
   // text がそのコマンドなら行って結果を返す (busy にはしない。応答の途中でも行える)。
   // コマンドと結果は command の項目として並べる (利用者のメッセージの項目は作らない)。そうでなければ何もせず null
-  // 結果の ok は、コマンドが失敗した (エージェントが断った、時間切れ、使い方の誤り) 時に false。
+  // 結果の ok は、コマンドが失敗した (エージェントが断った、時間切れ、使い方の誤り) 時に false
+  // (/sandbox on / off の切り替えそのものは setSandbox に任せるので含まない)。
   // アプリは、コマンドを待つ間に溜めた指示を、失敗したら自動では送らない (/plan に失敗したのに、plan のつもりの指示を前のモードで送らない)
   runCommand?(text: string): Promise<{ ok: boolean } | null>;
   // 応答の途中のターンを中止する。プロセスは残し、続けてメッセージを送れる状態に戻す。
