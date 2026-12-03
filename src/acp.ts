@@ -39,6 +39,8 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
   let finalText: string | undefined;
   // 過去の会話を再生している間 (session/load の応答まで)。再生中の利用者のメッセージを画面の項目にする
   let replaying = false;
+  // 履歴の再生を断ったのに session/load しか無い時は、再生される会話を捨てる (画面には既に残っている)
+  let discardingHistory = false;
   // 直前に受けた本文・思考・利用者のメッセージの ID。messageId が無いエージェントでも、続きの差分を同じ項目に足す
   let lastChunk: { kind: 'text' | 'thinking' | 'user'; id: string } | null = null;
   let chunkSerial = 0;
@@ -175,6 +177,7 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
   function handleSessionUpdate(params: any) {
     if (sessionId && params.sessionId && params.sessionId !== sessionId) return;
     const update = params.update ?? {};
+    if (discardingHistory && ['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate)) return;
     switch (update.sessionUpdate) {
       case 'user_message_chunk':
         appendChunk('user', update.messageId, update.content);
@@ -338,8 +341,10 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
             replaying = Boolean(replay);
             sessionId = options.resume;
             const method = replay ? 'session/load' : capabilities.sessionCapabilities?.resume ? 'session/resume' : 'session/load';
+            discardingHistory = !replay && method === 'session/load';
             const result = await call(method, { sessionId: options.resume, cwd, mcpServers: [] });
             replaying = false;
+            discardingHistory = false;
             lastChunk = null;
             closeStreaming();
             applyConfigOptions(result?.configOptions);
@@ -351,6 +356,7 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
           }
         } catch (e) {
           replaying = false;
+          discardingHistory = false;
           if (options.resume) sessionId = null;
           fail((e as Error).message);
           return;

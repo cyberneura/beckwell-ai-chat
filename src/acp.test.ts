@@ -326,6 +326,29 @@ describe('ACP protocol', () => {
     expect(state.ready).toBe(true);
   });
 
+  it('drops the replayed conversation when the app keeps its own and only session/load can resume', async () => {
+    // Arrange
+    const { protocol, items, state, sent, reply, update } = setup({ resume: SESSION_ID, replayHistory: false });
+    protocol.start({ cwd: '/workspace' });
+    await flush();
+    reply('initialize', { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } });
+    await flush();
+
+    // Act
+    update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Create hello.txt' } });
+    update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'hello.txt', kind: 'edit', status: 'completed' });
+    update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'Created.' } });
+    reply('session/load', { configOptions: CONFIG_OPTIONS });
+    await flush();
+    update({ sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'Next.' } });
+
+    // Assert
+    expect(sent('session/load')).toBeTruthy();
+    expect(items.map((i) => i.kind)).toEqual(['note', 'text']);
+    expect(items[1]).toMatchObject({ text: 'Next.' });
+    expect(state.ready).toBe(true);
+  });
+
   it('does not show the user\'s own message again outside a replay', async () => {
     // Arrange
     const { protocol, items, update } = await startNew();
