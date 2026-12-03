@@ -129,6 +129,44 @@ describe('ACP protocol', () => {
     expect(sent('session/new').params.cwd).toBe('.');
   });
 
+  it('keeps tool output sent before the completed status, and output sent after it', async () => {
+    // Arrange
+    const { items, update } = await startNew();
+    update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'ls', kind: 'execute', status: 'pending' });
+    update({ sessionUpdate: 'tool_call', toolCallId: 't2', title: 'pwd', kind: 'execute', status: 'pending' });
+
+    // Act
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'a.txt' } }] });
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 't2', status: 'completed' });
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 't2', content: [{ type: 'content', content: { type: 'text', text: '/workspace' } }] });
+
+    // Assert
+    expect(items.filter((i) => i.kind === 'tool_use').map((i) => i.kind === 'tool_use' && i.result)).toEqual(['a.txt', '/workspace']);
+  });
+
+  it('answers a waiting permission with cancelled when the turn is stopped', async () => {
+    // Arrange
+    const { protocol, items, writes } = await startNew();
+    protocol.handleMessage({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'session/request_permission',
+      params: { sessionId: SESSION_ID, toolCall: { toolCallId: 't1', title: 'rm x', kind: 'execute' }, options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow' }] },
+    });
+
+    // Act
+    const ok = await protocol.interrupt();
+
+    // Assert
+    expect(ok).toBe(true);
+    expect(writes.slice(-2)).toEqual([
+      { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SESSION_ID } },
+      { jsonrpc: '2.0', id: 7, result: { outcome: { outcome: 'cancelled' } } },
+    ]);
+    expect(items.find((i) => i.kind === 'permission')).toMatchObject({ decision: 'cancelled' });
+  });
+
   it('says so when Allow can only be answered with a remembered choice', async () => {
     // Arrange
     const { protocol, items, writes } = await startNew();

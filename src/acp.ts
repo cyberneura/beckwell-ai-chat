@@ -29,6 +29,8 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
   const responseHandlers = new Map<number, ResponseHandler>();
   // 権限確認ごとに、許可と拒否で返す optionId
   const pendingPermissions = new Map<string | number, { allow: string | null; deny: string | null }>();
+  // ツールの出力は、状態と別の更新で届くことがある (更新は変わった欄だけを送る)。終わった時に使うため、最後の出力を覚えておく
+  const toolOutputs = new Map<string, string>();
   let sessionId: string | null = null;
   // セッションの作業ディレクトリ。分からない時 (リモートで指定が無い時) は "." を送り、相手の起動したディレクトリに任せる
   let sessionCwd: string | null = null;
@@ -151,7 +153,7 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
     } else {
       target.input = toolInput(update, target.input);
     }
-    if (target) applyToolStatus(target, update);
+    if (target) applyToolStatus(target, id, update);
   }
 
   function handleToolCallUpdate(update: any) {
@@ -164,15 +166,22 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
     // 種類が後から届くことがある (最初の tool_call は題だけ)
     if (update.kind && TOOL_KIND_LABELS[update.kind]) target.name = TOOL_KIND_LABELS[update.kind];
     target.input = toolInput(update, target.input);
-    applyToolStatus(target, update);
+    applyToolStatus(target, id, update);
   }
 
   // 実行中の途中経過は結果の欄に出さない (result が null であることが「実行中」の印なので)
-  function applyToolStatus(target: Extract<(typeof host.items)[number], { kind: 'tool_use' }>, update: any) {
-    if (update.status !== 'completed' && update.status !== 'failed') return;
-    const exit = update.rawOutput?.metadata?.exit;
-    target.result = toolOutput(update) ?? update.status;
-    target.isError = update.status === 'failed' || (typeof exit === 'number' && exit !== 0);
+  function applyToolStatus(target: Extract<(typeof host.items)[number], { kind: 'tool_use' }>, id: string, update: any) {
+    const output = toolOutput(update);
+    if (output !== null && output !== undefined) toolOutputs.set(id, output);
+    if (update.status === 'completed' || update.status === 'failed') {
+      const exit = update.rawOutput?.metadata?.exit;
+      target.result = toolOutputs.get(id) ?? update.status;
+      target.isError = update.status === 'failed' || (typeof exit === 'number' && exit !== 0);
+      toolOutputs.delete(id);
+    } else if (target.result !== null && output !== null && output !== undefined) {
+      // 終わった後に出力だけが届いた
+      target.result = output;
+    }
   }
 
   function handleSessionUpdate(params: any) {
@@ -443,8 +452,18 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
       if (!sessionId) return false;
       interrupting = true;
       const written = await host.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
-      if (!written) interrupting = false;
-      return written;
+      if (!written) {
+        interrupting = false;
+        return false;
+      }
+      // ACP は、中止したターンの答えていない権限確認に cancelled を返すよう求めている
+      for (const requestId of [...pendingPermissions.keys()]) {
+        if (!(await host.write({ jsonrpc: '2.0', id: requestId, result: { outcome: { outcome: 'cancelled' } } }))) continue;
+        pendingPermissions.delete(requestId);
+        const card = host.items.find((item) => item.kind === 'permission' && item.requestId === requestId && !item.decision);
+        if (card && card.kind === 'permission') card.decision = 'cancelled';
+      }
+      return true;
     },
 
     async setModel(value: string) {
