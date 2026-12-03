@@ -1,8 +1,8 @@
 {
   "name": "beckwell-ai-chat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Chat engine for Claude Code / Codex / fm CLIs and the OpenAI / Anthropic APIs, shared by Beckwell and its sibling apps",
+  "description": "Chat engine for Claude Code / Codex / OpenCode (ACP) / pi / fm CLIs and the OpenAI / Anthropic APIs, shared by Beckwell and its sibling apps",
   "license": "MIT",
   "type": "module",
   "scripts": {
