@@ -71,6 +71,8 @@ export type ProtocolOptions = {
   readClaudeSessions(sessionId: string | null): Promise<string>;
   // 永続セッション (Claude だけ)。繋いだ直後に、それまでの出力が再生される
   persistent?: boolean;
+  // 起動の引数でモデルを渡せないエージェント (ACP) が、セッションを始めた後に切り替えるモデル
+  model?: string | null;
 };
 
 // ChatTab がプロトコルに渡す、画面と子プロセスへの口
@@ -119,8 +121,9 @@ export type RemoteControlState = { state: string; url: string | null };
 
 // エージェントごとの通信の解釈
 export type ChatProtocol = {
-  // 子プロセスが起動した直後に呼ばれる。続きから始める時は、それまでの会話を画面に並べる
-  start(): void;
+  // 子プロセスが起動した直後に呼ばれる。続きから始める時は、それまでの会話を画面に並べる。
+  // cwd は起動したディレクトリ (リモートで指定が無い時は null)。セッションを始める要求に要るエージェント (ACP) が使う
+  start(context?: { cwd: string | null }): void;
   // 起動したディレクトリで続きから始められる、過去のセッション (新しい順)。ready になってから呼ぶ
   listSessions(): Promise<SessionSummary[]>;
   // 子プロセスが stdout に書いた JSON 1 行ぶん

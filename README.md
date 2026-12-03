@@ -12,6 +12,8 @@ npm には公開しない。
 |---|---|---|
 | Claude Code | `src/claude.ts` (`createClaudeProtocol`) | CLI の stream-json (`claude -p --input-format stream-json --output-format stream-json`) |
 | Codex | `src/codex.ts` (`createCodexProtocol`) | CLI の `codex app-server` (stdio の JSON-RPC) |
+| OpenCode など ACP のエージェント | `src/acp.ts` (`createAcpProtocol`) | CLI の `opencode acp` (stdio の JSON-RPC 2.0。Agent Client Protocol v1) |
+| pi | `src/pi.ts` (`createPiProtocol`) | CLI の `pi --mode rpc` (stdio の JSONL) |
 | fm (Apple Foundation Models) | `src/fm.ts` (`createFmProtocol`) | CLI の `fm respond` (1 通ごとに起動し、標準出力の文章を並べる) |
 | ChatGPT (API) | `src/openai-api.ts` (`createOpenAiProtocol`) | OpenAI の Responses API (`POST /v1/responses`、SSE) |
 | Claude (API) | `src/anthropic-api.ts` (`createAnthropicProtocol`) | Anthropic の Messages API (`POST /v1/messages`、SSE) |
@@ -67,6 +69,26 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 - `requireNoMcpTools`: ツールを持つ MCP サーバーが残っていれば、スレッドを始めない (MCP のツールはサンドボックスの
   外で動く)。断った時の文面は `mcpToolsRemainMessage` で変えられる
 - `replayHistory: false`: 続きから始めても、過去のターンを画面に並べない (画面の項目を自分で残しているアプリ用)
+
+## ACP (`createAcpProtocol`)
+
+- 3 つ目の引数 `{ agentName }` は注記の文面に使う名前。OpenCode 1.19.6 で確かめている
+- `start({ cwd })` の作業ディレクトリで `session/new` (続きは `session/load`。過去の会話が再生される) を送る。
+  分からない時 (`null`) は `"."` を送ってエージェントの起動したディレクトリに任せ、本当のパスは `session/list` から知る
+- モデルは起動の引数で渡せないので、`ProtocolOptions.model` があればセッションを始めた後に `session/set_config_option` で切り替える
+- ファイルの読み書き (`fs/*`) と端末 (`terminal/*`) の機能は申告しない。OpenCode は申告に関わらず `fs/write_text_file` を送るが、
+  書き込みは自分で済ませているので、エラーを返して進める
+- エージェントからの要求の `id` は 0 から振られ、こちらの要求の `id` と重なる。`method` の有無で見分ける
+- 権限確認 (`session/request_permission`) は、Allow を `allow_once`、Deny を `reject_once` の選択肢で返す
+
+## pi (`createPiProtocol`)
+
+- pi はツールの実行に権限の確認をしない。拡張が `extension_ui_request` で尋ねた時だけ、`confirm` を権限確認の項目に、
+  `select` / `input` / `editor` を質問の項目にする。時間切れになった問いは押せなくする
+- 続きは、アプリが起動の引数 `--session <ID>` で開く。プロトコルは `get_messages` で過去の会話を並べる
+- pi の RPC には過去のセッションの一覧が無いので、`listSessions` は空を返す
+- ターンの終わりは `agent_settled` (`agent_end` は自動の再試行の前にも届く)。拡張のコマンドなどで
+  エージェントが動かなかった `prompt` (`disposition: "handled"`) は、応答で busy を解く
 
 ## Markdown
 
