@@ -56,6 +56,27 @@ async function started(options: Partial<ProtocolOptions> = {}) {
 }
 
 describe('pi protocol', () => {
+  it('starts a new reply when the app keeps the items of an earlier protocol', async () => {
+    // Arrange
+    const first = await started();
+    first.event({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    first.event({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Old reply' } });
+    first.event({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Old reply' }] } });
+    const second = setup({ replayHistory: false });
+    second.items.push(...first.items);
+    second.protocol.start();
+    await flush();
+    second.respond('get_state', { model: MODEL, thinkingLevel: 'medium', sessionId: 'abc' });
+    await flush();
+
+    // Act
+    second.event({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    second.event({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'New' } });
+
+    // Assert
+    expect(second.items.filter((i) => i.kind === 'text').map((i) => i.kind === 'text' && i.text)).toEqual(['Old reply', 'New']);
+  });
+
   it('reads the session state, then the models and commands', async () => {
     // Arrange
     const { state, respond } = await started();

@@ -151,6 +151,12 @@ export type ChatProtocol = {
 };
 
 // 中止したターンの、途中の項目を閉じる (ストリーミング中の表示と、結果の無いツールを実行中のまま残さない)
+let generatedIdSerial = 0;
+// プロトコルが自分で振る項目の ID の頭。画面が項目を残したまま作り直したプロトコルが、前の項目と同じ ID を振らないようにする
+export function generatedIdPrefix(): string {
+  return `${Date.now().toString(36)}.${++generatedIdSerial}`;
+}
+
 export function finishInterruptedTurn(host: ChatHost): void {
   for (let i = host.items.length - 1; i >= 0; i--) {
     const item = host.items[i];

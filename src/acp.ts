@@ -1,6 +1,6 @@
 // ACP (Agent Client Protocol) を話すエージェントの解釈。stdio の改行区切りの JSON-RPC 2.0。
 // OpenCode (`opencode acp`) で確かめている (1.19.6)
-import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type ModelChoice, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types.ts';
+import { finishInterruptedTurn, generatedIdPrefix, stringifyContent, type ChatHost, type ChatProtocol, type ModelChoice, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types.ts';
 
 type ResponseHandler = { onResult: (result: any) => void; onError?: (message: string) => void };
 
@@ -43,6 +43,7 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
   let discardingHistory = false;
   // 直前に受けた本文・思考・利用者のメッセージの ID。messageId が無いエージェントでも、続きの差分を同じ項目に足す
   let lastChunk: { kind: 'text' | 'thinking' | 'user'; id: string } | null = null;
+  const idPrefix = generatedIdPrefix();
   let chunkSerial = 0;
   let model = '';
   let mode = '';
@@ -85,7 +86,7 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
   function chunkId(kind: 'text' | 'thinking' | 'user', messageId: unknown): string {
     if (typeof messageId === 'string' && messageId) return messageId;
     if (lastChunk?.kind === kind) return lastChunk.id;
-    return `${kind}-${++chunkSerial}`;
+    return `${kind}-${idPrefix}-${++chunkSerial}`;
   }
 
   function appendChunk(kind: 'text' | 'thinking' | 'user', messageId: unknown, content: any) {

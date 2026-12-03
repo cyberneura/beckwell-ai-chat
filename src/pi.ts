@@ -1,7 +1,7 @@
 // pi (`pi --mode rpc`) の解釈。stdio の JSONL で、こちらは {id, type, ...} のコマンドを送り、
 // pi は {type: "response", id, command, success, data} の応答とイベントを返す。1.6.1 で確かめている。
 // pi はツールの実行に権限の確認をしない。確認の画面が出るのは、拡張が extension_ui_request で尋ねた時だけ
-import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type Question, type QuestionItem, type SessionSummary } from './types.ts';
+import { finishInterruptedTurn, generatedIdPrefix, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type Question, type QuestionItem, type SessionSummary } from './types.ts';
 
 type ResponseHandler = { resolve: (data: any) => void; reject: (error: Error) => void };
 
@@ -16,6 +16,7 @@ export function createPiProtocol(host: ChatHost, options: ProtocolOptions): Chat
   let model = '';
   let thinkingLevel = '';
   // 書いている途中のアシスタントのメッセージ。content の位置 (contentIndex) ごとに項目を分ける
+  const idPrefix = generatedIdPrefix();
   let messageSerial = 0;
   let messageKey: string | null = null;
   let turnStartedAt = 0;
@@ -46,7 +47,7 @@ export function createPiProtocol(host: ChatHost, options: ProtocolOptions): Chat
   }
 
   function blockId(contentIndex: unknown) {
-    return `${messageKey ?? `pi-${++messageSerial}`}:${Number(contentIndex ?? 0)}`;
+    return `${messageKey ?? `pi-${idPrefix}-${++messageSerial}`}:${Number(contentIndex ?? 0)}`;
   }
 
   function appendText(kind: 'text' | 'thinking', id: string, delta: string) {
@@ -137,7 +138,7 @@ export function createPiProtocol(host: ChatHost, options: ProtocolOptions): Chat
   function handleEvent(event: any) {
     switch (event.type) {
       case 'message_start':
-        if (event.message?.role === 'assistant') messageKey = `pi-${++messageSerial}`;
+        if (event.message?.role === 'assistant') messageKey = `pi-${idPrefix}-${++messageSerial}`;
         break;
       case 'message_update': {
         const update = event.assistantMessageEvent ?? {};
@@ -155,7 +156,7 @@ export function createPiProtocol(host: ChatHost, options: ProtocolOptions): Chat
       }
       case 'message_end':
         if (event.message?.role === 'assistant') {
-          showAssistantMessage(event.message, messageKey ?? `pi-${++messageSerial}`, true);
+          showAssistantMessage(event.message, messageKey ?? `pi-${idPrefix}-${++messageSerial}`, true);
           turnTokens += Number(event.message.usage?.totalTokens ?? 0);
           turnCost += Number(event.message.usage?.cost?.total ?? 0);
           messageKey = null;
