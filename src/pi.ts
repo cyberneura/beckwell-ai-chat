@@ -259,7 +259,10 @@ export function createPiProtocol(host: ChatHost, options: ProtocolOptions): Chat
       setTimeout(() => {
         if (!pendingUi.delete(id)) return;
         const item = host.items.find((i) => (i.kind === 'permission' || i.kind === 'question') && i.requestId === id);
-        if (item && (item.kind === 'permission' || item.kind === 'question') && !item.decision) item.decision = 'cancelled';
+        if (!item || (item.kind !== 'permission' && item.kind !== 'question') || item.decision) return;
+        item.decision = 'cancelled';
+        // 画面に知らせる。Svelte でない画面は、ChatHost のメソッドが呼ばれた時にしか描き直さない
+        host.note('pi stopped waiting for the answer');
       }, timeout);
     }
   }

@@ -286,5 +286,6 @@ describe('pi protocol', () => {
 
     // Assert
     expect(items.find((i) => i.kind === 'question')).toMatchObject({ decision: 'cancelled' });
+    expect(items[items.length - 1]).toEqual({ kind: 'note', text: 'pi stopped waiting for the answer', level: 'info' });
   });
 });
