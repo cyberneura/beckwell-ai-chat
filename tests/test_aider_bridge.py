@@ -134,6 +134,32 @@ class AiderBridgeTest(unittest.TestCase):
         # 標準出力に書かれた答えと usage の行は、output として二重に出さない
         self.assertFalse([t for t in bridge.outputs() if "Hello" in t or "Tokens:" in t])
 
+    def test_a_reply_continued_after_the_output_limit_stays_one_message(self):
+        # Arrange
+        bridge, _ = self.start()
+
+        # Act
+        bridge.turn("continued")
+
+        # Assert
+        texts = [(m["message"], m["text"]) for m in bridge.log if m["type"] == "text_delta"]
+        self.assertEqual({n for n, _ in texts}, {1})
+        self.assertEqual("".join(t for _, t in texts), "```py\nprint(1)\n```")
+        self.assertEqual([m for m in bridge.log if m["type"] == "message_end"], [{"type": "message_end", "message": 1}])
+        self.assertEqual([m["cost"] for m in bridge.log if m["type"] == "turn_end"], [0.5])
+
+    def test_separate_replies_in_one_turn_are_separate_messages(self):
+        # Arrange
+        bridge, _ = self.start()
+
+        # Act
+        bridge.turn("reflect")
+
+        # Assert
+        texts = [(m["message"], m["text"]) for m in bridge.log if m["type"] == "text_delta"]
+        self.assertEqual(texts, [(1, "first"), (2, "second")])
+        self.assertEqual([m["message"] for m in bridge.log if m["type"] == "message_end"], [1, 2])
+
     def test_stop_during_streaming_ends_the_turn_and_keeps_aider_running(self):
         # Arrange
         bridge, _ = self.start()

@@ -53,16 +53,20 @@ class Coder:
     def show_auto_commit_outcome(self, res):
         pass
 
-    # aider の send_message と同じく、ストリーミング中の KeyboardInterrupt は受け止めてターンを閉じる
-    def send_message(self, chunks, delay):
-        self.partial_response_content = ""
+    # aider の send_message と同じく generator で、ストリーミング中の KeyboardInterrupt は受け止めてターンを閉じる。
+    # parts が 2 つ以上なら、出力の上限に達した答えの続きを同じ send_message の中でストリーミングし直す
+    def send_message(self, parts, delay):
         try:
-            for _ in self.show_send_output_stream(self.slow(chunks, delay)):
-                pass
-            self.calculate_and_show_tokens_and_cost([])
+            for chunks in parts:
+                self.partial_response_content = ""
+                yield from self.show_send_output_stream(self.slow(chunks, delay))
+                self.calculate_and_show_tokens_and_cost([])
         except KeyboardInterrupt:
             self.keyboard_interrupt()
         self.show_usage_report()
+
+    def reply(self, *parts, delay=0.01):
+        list(self.send_message(parts, delay))
 
     def slow(self, chunks, delay):
         for chunk in chunks:
@@ -72,9 +76,15 @@ class Coder:
     def run_one(self, text, preproc):
         command, _, arg = text.partition(" ")
         if command == "stream":
-            self.send_message(["<thinking-content-fake>", "plan", "</thinking-content-fake>", "Hello", " world"], 0.01)
+            self.reply(["<thinking-content-fake>", "plan", "</thinking-content-fake>", "Hello", " world"])
         elif command == "slow":
-            self.send_message(["tick "] * 1000, 0.01)
+            self.reply(["tick "] * 1000)
+        elif command == "continued":
+            self.reply(["```py\nprint(", "1"], [")\n```"])
+        elif command == "reflect":
+            # aider の reflected_message のように、1 つのターンで答えを 2 回もらう
+            self.reply(["first"])
+            self.reply(["second"])
         elif command == "confirm":
             self.io.tool_output(f"answer={self.io.confirm_ask('Proceed?', subject=arg or None)}")
         elif command == "prompt":

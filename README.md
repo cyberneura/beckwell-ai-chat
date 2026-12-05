@@ -104,7 +104,7 @@ aider-chat 0.86 で確かめている。
   `.aider.conf.yml` や `.env` は aider の起動と同じく読まれる
 - 標準入力: `{"type":"prompt","text"}` (`/` と `!` で始まれば aider のコマンド)、`{"type":"interrupt"}`、
   `{"type":"response","id","answer"}` (確認への返事。`yes` / `no` / `all` / `skip` / `dont`)、`{"type":"response","id","text"}` (入力への返事。text が無ければ既定の値)
-- 標準出力: `ready` (版・コマンドの一覧・状態) → 各ターンは `text_delta` / `thinking_delta` (`message` はストリーミングの通し番号)、
+- 標準出力: `ready` (版・コマンドの一覧・状態) → 各ターンは `text_delta` / `thinking_delta` (`message` は答えの通し番号。出力の上限に達した答えの続きは同じ番号)、
   `message_end`、`assistant` (ストリーミングしない時の答え)、`output` (aider の表示。`level` は info / warning / error)、
   `request` (確認 `kind: confirm` と入力 `kind: prompt`)、`request_cancelled`、`commit` (自動コミットとその差分)、`turn_end`
   (`interrupted`、そのターンの `cost` / `tokensSent` / `tokensReceived` と状態)。`/model` や `/chat-mode` で Coder が替わると `state`。

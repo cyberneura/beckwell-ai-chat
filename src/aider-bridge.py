@@ -173,12 +173,19 @@ class Bridge:
                 # ターンの外に遅れて届いた中止
                 continue
 
-    # ストリーミング。aider の partial_response_content の増えた分を送る
+    # 答え 1 つ (send_message 1 回) ごとに番号を振る。出力の上限に達した答えの続き (aider は同じ send_message の中で
+    # ストリーミングをやり直す) は、同じ番号の項目に足す
+    def message_begin(self):
+        self.message_serial += 1
+
+    def message_end(self):
+        emit({"type": "message_end", "message": self.message_serial})
+
+    # ストリーミング。aider の partial_response_content (ストリーミングのたびに空から始まる) の増えた分を送る
     def stream_begin(self):
         self.streaming = True
         self.stream_seen = 0
         self.stream_in_thinking = False
-        self.message_serial += 1
 
     def stream_update(self, coder):
         content = coder.partial_response_content or ""
@@ -216,7 +223,6 @@ class Bridge:
 
     def stream_end(self):
         self.streaming = False
-        emit({"type": "message_end", "message": self.message_serial})
 
     def state(self, coder):
         def relative(names):
@@ -441,6 +447,7 @@ class BridgeIO(InputOutput):
 
 _original_run = Coder.run
 _original_stream = Coder.show_send_output_stream
+_original_send_message = Coder.send_message
 _original_usage = Coder.show_usage_report
 _original_cost = Coder.calculate_and_show_tokens_and_cost
 _original_commit_outcome = Coder.show_auto_commit_outcome
@@ -503,6 +510,14 @@ def _bridge_run(self, with_message=None, preproc=True):
             raise switching
 
 
+def _bridge_send_message(self, *args, **kwargs):
+    bridge.message_begin()
+    try:
+        yield from _original_send_message(self, *args, **kwargs)
+    finally:
+        bridge.message_end()
+
+
 def _bridge_stream(self, completion):
     bridge.stream_begin()
     try:
@@ -554,6 +569,7 @@ def _bridge_commit_outcome(self, res):
 
 Coder.run = _bridge_run
 Coder.show_send_output_stream = _bridge_stream
+Coder.send_message = _bridge_send_message
 Coder.show_usage_report = _bridge_usage
 Coder.calculate_and_show_tokens_and_cost = _bridge_cost
 Coder.show_auto_commit_outcome = _bridge_commit_outcome
