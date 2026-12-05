@@ -14,6 +14,7 @@ npm には公開しない。
 | Codex | `src/codex.ts` (`createCodexProtocol`) | CLI の `codex app-server` (stdio の JSON-RPC) |
 | OpenCode など ACP のエージェント | `src/acp.ts` (`createAcpProtocol`) | CLI の `opencode acp` (stdio の JSON-RPC 2.0。Agent Client Protocol v1) |
 | pi | `src/pi.ts` (`createPiProtocol`) | CLI の `pi --mode rpc` (stdio の JSONL) |
+| Aider | `src/aider.ts` (`createAiderProtocol`) | aider の Python で動かす中継 `src/aider-bridge.py` (stdio の JSONL) |
 | fm (Apple Foundation Models) | `src/fm.ts` (`createFmProtocol`) | CLI の `fm respond` (1 通ごとに起動し、標準出力の文章を並べる) |
 | ChatGPT (API) | `src/openai-api.ts` (`createOpenAiProtocol`) | OpenAI の Responses API (`POST /v1/responses`、SSE) |
 | Claude (API) | `src/anthropic-api.ts` (`createAnthropicProtocol`) | Anthropic の Messages API (`POST /v1/messages`、SSE) |
@@ -90,6 +91,33 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 - ターンの終わりは `agent_settled` (`agent_end` は自動の再試行の前にも届く)。拡張のコマンドなどで
   エージェントが動かなかった `prompt` (`disposition: "handled"`) は、応答で busy を解く
 
+## Aider (`createAiderProtocol`)
+
+aider には機械向けの通信のモードが無いので、aider の Python の中で動く中継 `src/aider-bridge.py` と話す。
+aider-chat 0.86 で確かめている。
+
+- 起動はアプリの役目: aider が入った Python で `python -c <aider-bridge.py の中身> --no-fancy-input --no-pretty [aider の引数]`
+  を実行する。Python は aider の実行ファイルの shebang から探せる (uv / pipx / Homebrew は `#!<python>`。パスが長い時は
+  `#!/bin/sh` の次の行に `'''exec' '<python>' "$0" "$@"`)。モデルは `--model`、確認を全部 yes にするのは `--yes-always`
+  (シェルのコマンドの実行には aider が no と答える)
+- 中継は `aider.main.main` をそのまま動かし、画面の入出力 (`InputOutput`) と対話のループ (`Coder.run`) を差し替える。
+  `.aider.conf.yml` や `.env` は aider の起動と同じく読まれる
+- 標準入力: `{"type":"prompt","text"}` (`/` と `!` で始まれば aider のコマンド)、`{"type":"interrupt"}`、
+  `{"type":"response","id","answer"}` (確認への返事。`yes` / `no` / `all` / `skip` / `dont`)、`{"type":"response","id","text"}` (入力への返事。text が無ければ既定の値)
+- 標準出力: `ready` (版・コマンドの一覧・状態) → 各ターンは `text_delta` / `thinking_delta` (`message` は答えの通し番号。出力の上限に達した答えの続きは同じ番号)、
+  `message_end`、`assistant` (ストリーミングしない時の答え)、`output` (aider の表示。`level` は info / warning / error)、
+  `request` (確認 `kind: confirm` と入力 `kind: prompt`)、`request_cancelled`、`commit` (自動コミットとその差分)、`turn_end`
+  (`interrupted`、そのターンの `cost` / `tokensSent` / `tokensReceived` と状態)。`/model` や `/chat-mode` で Coder が替わると `state`。
+  状態はモデル・編集の形式・作業ディレクトリ (git のルート)・チャットに入れたファイル。aider を読めない時は `fatal`
+- 起動の途中 (`ready` の前) にも確認が届く (git リポジトリの作成、`.gitignore` への追記など)
+- 中止は、中継が aider の中で `KeyboardInterrupt` を起こす (端末の ^C と同じ)。返事待ちの確認は `request_cancelled` で閉じる。
+  送ったがまだ始まっていない prompt も止め、`turn_end` (interrupted) だけを返す。ターンの外 (起動の途中の確認を含む) の中止は無視する。
+  実行中の `/run` のコマンドは止まらないことがある
+- 中継は `python -c` が sys.path の先頭に入れる作業ディレクトリを取り除く (利用者のリポジトリの `json.py` などが標準ライブラリより先に読まれないように)
+- yes / no だけの確認は権限確認の項目に、選択肢の多い確認 (Yes to all、Don't ask again) と入力は質問の項目にする
+- 続けて届いた `output` は 1 つの注記にまとめる (改行でつなぐ)。セッションの ID と過去のセッションの一覧は無い
+  (`listSessions` は空)。モデルの一覧も出さない
+
 ## Markdown
 
 `renderMarkdown` は、本文の HTML を文字として見せ、marked が出すタグと属性だけを DOMPurify に通させる
@@ -124,6 +152,7 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 pnpm install
 pnpm check   # tsc (noUnusedLocals / noUnusedParameters / verbatimModuleSyntax を含む、使う側で一番厳しい設定)
 pnpm test    # vitest
+pnpm test:aider-bridge   # aider-bridge.py を偽の aider (tests/fake_aider) で動かす (python3 の標準ライブラリだけ)
 ```
 
 CI (`.github/workflows/ci.yml`) も同じものを走らせる。
