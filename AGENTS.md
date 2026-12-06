@@ -1,6 +1,6 @@
 # AI エージェント向けの情報
 
-チャットのエンジン (Claude Code / Codex / OpenCode (ACP) / pi / Aider / fm の CLI、OpenAI / Anthropic の API との通信の解釈)。仕様は README.md にある。
+チャットのエンジン (Claude Code / Codex / OpenCode (ACP) / pi / fm の CLI、OpenAI / Anthropic の API との通信の解釈)。仕様は README.md にある。
 
 - 使う側 (Beckwell・Astragal・Kayoiji・Queryfolio) は git submodule で取り込む。変えたら、使う側の 4 つで型検査とテストが通るかを考える
 - tsconfig は使う側で一番厳しい設定にしてある (`noUnusedLocals` / `noUnusedParameters` / `verbatimModuleSyntax`)。緩めない
@@ -12,5 +12,4 @@
 ```bash
 pnpm check
 pnpm test
-pnpm test:aider-bridge   # aider-bridge.py のテスト (python3)
 ```

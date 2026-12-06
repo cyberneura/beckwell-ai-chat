@@ -31,5 +31,3 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm test
-      # aider-bridge.py を偽の aider (tests/fake_aider) で動かすテスト。標準ライブラリだけで動く
-      - run: pnpm test:aider-bridge
