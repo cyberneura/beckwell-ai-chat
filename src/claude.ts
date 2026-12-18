@@ -1,4 +1,5 @@
 // Claude Code の stream-json (`claude -p --input-format stream-json --output-format stream-json`) の解釈
+import { handleMcpMessage } from './host-tools.ts';
 import {
   CLAUDE_HOST_COMMANDS,
   OFF_WORDS,
@@ -282,8 +283,24 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       });
       return;
     }
-    // 前の接続でエラーを返し済み
+    // 前の接続で応答を返し済み
     if (prior) return;
+    // アプリのツール (hostTools) への MCP の JSON-RPC。応答は mcp_response に入れて返す
+    // (通知にも control_response は要る。Claude Code は要求ごとに応答を待つ)
+    const hostTools = options.hostTools;
+    if (request?.subtype === 'mcp_message' && hostTools && request.server_name === hostTools.name) {
+      handleMcpMessage(hostTools, request.message).then((reply) => {
+        host.write({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: event.request_id,
+            response: { mcp_response: reply ?? { jsonrpc: '2.0', result: {}, id: 0 } },
+          },
+        });
+      });
+      return;
+    }
     // 未対応のリクエストは応答しないと Claude Code が待ち続けるので、エラーで返す
     host.write({
       type: 'control_response',

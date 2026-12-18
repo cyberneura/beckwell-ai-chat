@@ -73,6 +73,25 @@ export type ProtocolOptions = {
   persistent?: boolean;
   // 起動の引数でモデルを渡せないエージェント (ACP) が、セッションを始めた後に切り替えるモデル
   model?: string | null;
+  // アプリが用意するツール (Claude と Codex)。エージェントが呼ぶと、アプリの中で call が実行される (host-tools.ts)
+  hostTools?: HostTools;
+};
+
+// アプリが用意するツール 1 つ。inputSchema は JSON Schema (type: "object")
+export type HostToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
+// ツールの結果。image の data は base64 (data URL ではない)
+export type HostToolContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+export type HostToolResult = { content: HostToolContent[]; isError?: boolean };
+export type HostTools = {
+  // Claude では MCP サーバーの名前 (ツールは mcp__<name>__<tool> になる。起動の引数 `--mcp-config` に
+  // claudeMcpConfig(name) を渡す)、Codex ではツールの名前空間。英数字と _ - だけにする
+  name: string;
+  // ツール全体の説明 (エージェントに見せる)
+  description: string;
+  version?: string;
+  tools: HostToolSpec[];
+  // ツールを実行する。投げた例外は、エージェントに見えるエラーの結果になる
+  call(tool: string, args: Record<string, unknown>): Promise<HostToolResult>;
 };
 
 // ChatTab がプロトコルに渡す、画面と子プロセスへの口
@@ -106,6 +125,9 @@ export type ChatHost = {
   restart(note: string): void;
   // 中止の要求をエージェントが断った時に呼ぶ。理由を出し、Stop を押し直せる状態に戻す
   interruptFailed(message: string): void;
+  // セッションを始められなかった時に呼ぶ (理由は note 済み)。この後 ready にはならないので、アプリは
+  // 「起動中」の表示をやめ、溜めた指示を送らない。プロセスは残っているので、アプリが止める (Codex)
+  startFailed?(): void;
   // 以下は runCommand を使うアプリだけが持つ (Claude)
   // Remote Control の状態。切れている時は null。state は Claude Code の bridge_state (ready / connected / failed など)
   setRemoteControl?(remoteControl: RemoteControlState | null): void;
