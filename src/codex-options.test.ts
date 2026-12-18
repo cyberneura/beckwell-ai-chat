@@ -91,6 +91,30 @@ describe('requireNoMcpTools', () => {
     expect(ready).not.toContain(true);
   });
 
+  it('スレッドを始められなかった時は、startFailed でアプリに知らせる (ready にはならない)', async () => {
+    // Arrange
+    let failed = 0;
+    const mcp = createHost();
+    mcp.host.startFailed = () => void failed++;
+    const thread = createHost();
+    thread.host.startFailed = () => void failed++;
+
+    // Act: MCP のツールが残っている場合と、thread/start がエラーを返した場合
+    const first = createCodexProtocol(mcp.host, options({ requireNoMcpTools: true }));
+    const list = await initialize(first, mcp.written);
+    first.handleMessage({ id: list.id, result: { data: [{ name: 'fs', tools: { read: {} } }] } });
+    const second = createCodexProtocol(thread.host, options());
+    const start = await initialize(second, thread.written);
+    second.handleMessage({ id: start.id, error: { message: 'unknown feature' } });
+    await settle();
+
+    // Assert
+    expect(failed).toBe(2);
+    expect(mcp.ready).not.toContain(true);
+    expect(thread.ready).not.toContain(true);
+    expect(thread.items).toContainEqual({ kind: 'note', text: 'Failed to start the Codex thread: unknown feature', level: 'error' });
+  });
+
   it('続きのページがある時は、全部を確かめられていないので始めない', async () => {
     const { host, written } = createHost();
     const protocol = createCodexProtocol(host, options({ requireNoMcpTools: true }));

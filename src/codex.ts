@@ -1,4 +1,5 @@
 // Codex の app-server (`codex app-server`) の解釈。stdio の JSON-RPC (改行区切り、`jsonrpc` フィールドは無い)
+import { codexDynamicTools, codexToolCall } from './host-tools.ts';
 import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types.ts';
 
 type ResponseHandler = { onResult: (result: any) => void; onError?: (message: string) => void };
@@ -75,6 +76,10 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
         return { name: 'Edit', input: { changes: item.changes } };
       case 'mcpToolCall':
         return { name: `${item.server}.${item.tool}`, input: item.arguments ?? {} };
+      // アプリのツール (hostTools)。渡していないアプリでは、今までどおり項目にしない
+      case 'dynamicToolCall':
+        if (!options.hostTools) return null;
+        return { name: item.namespace ? `${item.namespace}.${item.tool}` : String(item.tool), input: item.arguments ?? {} };
       case 'webSearch':
         return { name: 'WebSearch', input: { query: item.query } };
       default:
@@ -95,6 +100,11 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
           result: item.error ? stringifyContent(item.error.message ?? item.error) : stringifyContent(item.result?.content ?? item.result ?? ''),
           isError: failed || Boolean(item.error),
         };
+      case 'dynamicToolCall': {
+        const parts: any[] = item.contentItems ?? [];
+        const text = parts.map((part) => (part?.type === 'inputText' ? part.text : `[${part?.type === 'inputImage' ? 'image' : (part?.type ?? 'unknown')}]`)).join('\n');
+        return { result: text || String(item.status ?? 'completed'), isError: failed || item.success === false };
+      }
       default:
         return { result: String(item.status ?? 'completed'), isError: failed };
     }
@@ -311,6 +321,11 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
       });
       return;
     }
+    // アプリのツール (hostTools) の実行。項目 (dynamicToolCall) は item/started と item/completed で並ぶ
+    if (method === 'item/tool/call' && options.hostTools) {
+      codexToolCall(options.hostTools, params).then((result) => host.write({ id, result }));
+      return;
+    }
     // 未対応の要求は応答しないと Codex が待ち続けるので、エラーで返す
     host.write({ id, error: { code: JSONRPC_METHOD_NOT_FOUND, message: `Unsupported request: ${method}` } });
     host.note(`Unsupported request: ${method}`, 'error');
@@ -318,14 +333,24 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
 
   return {
     start() {
-      const fail = (message: string) => host.note(`Failed to start the Codex thread: ${message}`, 'error');
+      const fail = (message: string) => {
+        host.note(`Failed to start the Codex thread: ${message}`, 'error');
+        host.startFailed?.();
+      };
       request(
         'initialize',
-        { clientInfo: options.clientInfo ?? { name: 'beckwell', title: 'Beckwell', version: '0' } },
+        {
+          clientInfo: options.clientInfo ?? { name: 'beckwell', title: 'Beckwell', version: '0' },
+          // dynamicTools は実験的な API (名乗らないと thread/start が断る)
+          ...(options.hostTools ? { capabilities: { experimentalApi: true } } : {}),
+        },
         {
           onResult: async () => {
             // invoke は並行に投げると到着順が保証されないので、initialized が書かれてから thread/start を送る
-            if (!(await host.write({ method: 'initialized' }))) return;
+            if (!(await host.write({ method: 'initialized' }))) {
+              host.startFailed?.();
+              return;
+            }
             // MCP サーバーを止めて起動したはずの時は、スレッドを始める前に、ツールを持つサーバーが
             // 残っていないことを Codex に聞いて確かめる。MCP のツールはサンドボックスの外で動く。
             // 起動の引数で止めた名前と、Codex が実際に読んだ設定が食い違うことがある
@@ -353,7 +378,10 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
             // サンドボックス、承認の方針、指示、モデルは threadParams で渡す (無いものは、相手の設定の既定に従う)
             request(
               options.resume ? 'thread/resume' : 'thread/start',
-              options.resume ? { ...options.threadParams, threadId: options.resume } : { ...options.threadParams },
+              // dynamicTools は thread/start だけが受け取る (続きのスレッドは、始めた時のツールを覚えている)
+              options.resume
+                ? { ...options.threadParams, threadId: options.resume }
+                : { ...options.threadParams, ...(options.hostTools ? { dynamicTools: codexDynamicTools(options.hostTools) } : {}) },
               {
                 onResult: (result) => {
                   threadId = result.thread?.id ?? null;

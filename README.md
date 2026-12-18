@@ -35,6 +35,7 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 ## そのほかのモジュール
 
 - `types.ts`: 画面に並べる項目 (`Item`)、画面への口 (`ChatHost`)、プロトコル (`ChatProtocol`)
+- `host-tools.ts`: アプリが用意するツール (`hostTools`) を、Claude Code の MCP と Codex の dynamicTools の形に合わせる
 - `questions.ts`: Claude Code の AskUserQuestion の解釈と答えの組み立て
 - `claude-commands.ts`: Claude Code の対話画面だけのコマンド (`/remote-control` (`/rc`)・`/sandbox`・`/status`・
   `/permissions`・`/plan`) の入力の解釈と、結果の Markdown。コマンドと結果は `command` の項目 (ターンの区切りにならない) で並ぶ。stream-json に送ると `isn't available in this environment`
@@ -60,6 +61,12 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 - 子プロセスの起動・中継は各アプリの Rust 側にあり、エンジンは関わらない (`agent_start` の引数やイベント名は
   アプリごとに違う)。サンドボックス・承認の方針・MCP の扱いの安全面の差も、アプリの側にある
 
+## セッションを始められなかった時 (`ChatHost.startFailed`)
+
+Codex がプロセスとしては動いているのに、スレッドを始められないことがある (`initialize` / `thread/start` の失敗、
+`requireNoMcpTools` で断った時)。理由を `note` で出した後に、任意の `ChatHost.startFailed()` を呼ぶ。この後 `setReady(true)` は
+来ないので、アプリは「起動中」の表示をやめ、溜めた指示を送らず、プロセスを止める。持たないアプリは今までどおり (理由の `note` だけ)。
+
 ## Codex のオプション (`ProtocolOptions`)
 
 - `clientInfo`: `initialize` で名乗る名前 (既定は Beckwell)
@@ -68,6 +75,32 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 - `requireNoMcpTools`: ツールを持つ MCP サーバーが残っていれば、スレッドを始めない (MCP のツールはサンドボックスの
   外で動く)。断った時の文面は `mcpToolsRemainMessage` で変えられる
 - `replayHistory: false`: 続きから始めても、過去のターンを画面に並べない (画面の項目を自分で残しているアプリ用)
+
+## アプリのツール (`ProtocolOptions.hostTools`)
+
+アプリが用意したツールを、エージェントに呼ばせる (Claude Code と Codex)。ツールはアプリの中 (画面の側) で実行する。
+別のプロセスもソケットも要らない。`host-tools.ts` が両方の形に合わせる。
+
+```ts
+const hostTools: HostTools = {
+  name: 'editor',                 // Claude: MCP サーバーの名前 (ツールは mcp__editor__<tool>)。Codex: ツールの名前空間
+  description: 'Tools of the editor …',
+  tools: [{ name: 'add_box', description: '…', inputSchema: { type: 'object', properties: { x: { type: 'number' } }, required: ['x'] } }],
+  async call(tool, args) {
+    return { content: [{ type: 'text', text: 'added' }] };   // image は { type: 'image', data: <base64>, mimeType }
+  },
+};
+```
+
+- **Claude Code**: 起動の引数に `--mcp-config` で `claudeMcpConfig(name)` (`{"mcpServers":{"<name>":{"type":"sdk","name":"<name>"}}}`) を
+  渡す。Claude Code は MCP の JSON-RPC を control_request (`mcp_message`) で流してくるので、プロトコルが応える。
+  権限確認なしで呼ばせるなら `--allowedTools mcp__<name>` も渡す。Claude Code 2.1.352 で確かめた
+- **Codex**: `initialize` で `experimentalApi` を名乗り、`thread/start` に `dynamicTools` を渡す (名前空間 1 つにまとめる。
+  組み込みのツールと同じ名前のツールは、名前空間が無いと組み込みの方が呼ばれる)。呼び出しは `item/tool/call` で届き、
+  項目は `dynamicToolCall` (画面では `tool_use`、名前は `<name>.<tool>`)。続きのスレッド (`thread/resume`) は、
+  始めた時のツールを覚えている。codex 0.177 で確かめた
+- `call` が投げた例外と、知らないツールの名前は、エージェントに見えるエラーの結果になる (ターンは止まらない)
+- `hostTools` を渡さなければ、今までどおり (`mcp_message` と `item/tool/call` は未対応の要求としてエラーを返す)。`dynamicToolCall` の項目も並べない
 
 ## ACP (`createAcpProtocol`)
 
