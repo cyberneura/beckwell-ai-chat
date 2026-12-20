@@ -137,9 +137,16 @@ export type ChatHost = {
   // 無ければ、変える方法を案内するだけ。プロトコルは完了を待たない (待つと後続のコマンドが止まる) ので、
   // runCommand の ok はこの成否を含まない。断った時と失敗した時に溜めた指示を送らないのは、アプリの役目
   setSandbox?(enabled: boolean): Promise<void>;
+  // バックグラウンドで動いているタスクの一覧 (Claude)。変わるたびに全体を渡す。ターンが終わった後も動き続け、
+  // 終わると Claude Code が自分から次のターンを始める
+  setBackgroundTasks?(tasks: BackgroundTask[]): void;
 };
 
 export type RemoteControlState = { state: string; url: string | null };
+
+// バックグラウンドで動いているタスク (Claude Code の run_in_background の Bash やサブエージェントなど)。
+// type は Claude Code の task_type (local_bash / local_agent など、知らない値もそのまま)。startedAt はミリ秒 (分からなければ null)
+export type BackgroundTask = { id: string; type: string; description: string; startedAt: number | null };
 
 // エージェントごとの通信の解釈
 export type ChatProtocol = {

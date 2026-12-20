@@ -15,7 +15,7 @@ import {
 } from './claude-commands.ts';
 import { parseHistory, parseSessionList, userText } from './claude-sessions.ts';
 import { parseQuestions } from './questions.ts';
-import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type QuestionItem } from './types.ts';
+import { finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type QuestionItem } from './types.ts';
 
 // 自分が送る control_request の ID
 const INITIALIZE_REQUEST_ID = 'initialize';
@@ -27,6 +27,19 @@ const REMOTE_CONTROL_ON_PREFIX = 'command-rc-on-';
 const REMOTE_CONTROL_OFF_PREFIX = 'command-rc-off-';
 // これを過ぎても応答が無ければ諦める (Remote Control の接続は 1 秒ほど)
 export const COMMAND_TIMEOUT_MS = 60_000;
+
+// task_updated の status のうち、タスクが終わったもの
+const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled']);
+
+export function parseBackgroundTask(task: any): BackgroundTask | null {
+  if (typeof task?.task_id !== 'string' || !task.task_id) return null;
+  return {
+    id: task.task_id,
+    type: typeof task.task_type === 'string' ? task.task_type : '',
+    description: typeof task.description === 'string' ? task.description : '',
+    startedAt: typeof task.start_time === 'number' && Number.isFinite(task.start_time) ? task.start_time : null,
+  };
+}
 
 const LOCAL_COMMAND_OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/;
 
@@ -55,6 +68,14 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   const sentBefore: string[] = [];
   // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
   let interruptRequestId: string | null = null;
+  // バックグラウンドで動いているタスク (task_id → タスク)。background_tasks_changed が一覧そのものを送ってくるので、
+  // 届いたら丸ごと置き換える。task_started / task_notification は、その一覧を送らない版のために足し引きする
+  const backgroundTasks = new Map<string, BackgroundTask>();
+  // 永続セッションの再生の間は知らせず、終わり (beckwell_live) で最後の状態を知らせる。途中で切れた時に、
+  // 再生の途中 (とっくに終わったタスクが動いていた時点) の一覧を、アプリが残しておいた今の一覧と入れ替えないように
+  const publishBackgroundTasks = () => {
+    if (!replaying) host.setBackgroundTasks?.([...backgroundTasks.values()]);
+  };
   // コマンドの control_request の、応答を待っているもの (request_id → 応答を受け取る関数)
   const pendingCommands = new Map<string, (response: any) => void>();
   // 永続セッションでは、前の接続の応答が再生されるので、ID は接続をまたいで重ならないようにする
@@ -458,6 +479,23 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             setPermissionMode(event.permissionMode);
           } else if (event.subtype === 'bridge_state') {
             handleBridgeState(event);
+          } else if (event.subtype === 'background_tasks_changed' && Array.isArray(event.tasks)) {
+            backgroundTasks.clear();
+            for (const task of event.tasks.map(parseBackgroundTask)) if (task) backgroundTasks.set(task.id, task);
+            publishBackgroundTasks();
+          } else if (event.subtype === 'task_started' && event.is_backgrounded === true) {
+            const task = parseBackgroundTask(event);
+            // task_started には start_time が無い。一覧で先に届いていれば、そちらの時刻を残す。
+            // 永続セッションの再生で届いたものは、いつ始まったか分からない
+            if (task && !backgroundTasks.has(task.id)) {
+              backgroundTasks.set(task.id, { ...task, startedAt: replaying ? null : Date.now() });
+              publishBackgroundTasks();
+            }
+          } else if (
+            (event.subtype === 'task_notification' || (event.subtype === 'task_updated' && FINISHED_TASK_STATUSES.has(event.patch?.status))) &&
+            backgroundTasks.delete(String(event.task_id))
+          ) {
+            publishBackgroundTasks();
           }
           break;
         case 'stream_event':
@@ -506,6 +544,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         }
         case 'beckwell_live':
           replaying = false;
+          publishBackgroundTasks();
           host.setBusy(outstanding > 0);
           endReplay();
           break;
