@@ -43,6 +43,8 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
   を補完に足し、送る前に `runCommand` を呼ぶ (`{ ok }` が返れば行った。null なら普通のメッセージ。busy にはしない。`ok` が false なら、コマンドを待つ間に溜めた指示を自動では送らない)。Remote Control の状態は
   `ChatHost.setRemoteControl`、権限のモードは `setPermissionMode` で届く。`/sandbox on` / `off` は Claude Code の中から
   変えられないので、`ChatHost.setSandbox` を持つアプリだけが行う (無ければ案内だけ)。どれも任意で、使わないアプリは今までどおり
+- バックグラウンドのタスク: Claude Code の `background_tasks_changed` (`run_in_background` の Bash やサブエージェント) を、
+  変わるたびに一覧ごと `ChatHost.setBackgroundTasks` に渡す (任意。`BackgroundTask` の `startedAt` はミリ秒。タスクはターンが終わった後も動き続ける)
 - `claude-sessions.ts`: Claude Code がディスクに残したセッションの記録の解釈 (過去のセッションの続き)
 - `markdown.ts`: 答えの Markdown を、画面に差し込める HTML にする (marked + DOMPurify)
 - `copy.ts`: コードブロックのコピーボタン
