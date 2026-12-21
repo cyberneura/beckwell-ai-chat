@@ -38,7 +38,8 @@ export type Question = {
 };
 export type QuestionOption = { label: string; description: string };
 // 1 問の答えの入力途中 (画面の状態)。selected は選んだ選択肢の label、text は自由記述 (text / number の質問はこちらだけ)
-export type QuestionDraft = { selected: string[]; text: string };
+// aside は、単一選択で自由記述を書いた後に選択肢を押した時に退避した文字 (答えには入れない。text とは同時に持たない)
+export type QuestionDraft = { selected: string[]; text: string; aside: string };
 export type NoteLevel = 'info' | 'error';
 
 // ヘッダーの下に出す、セッションの情報
