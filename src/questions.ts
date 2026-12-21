@@ -45,7 +45,7 @@ export function parseQuestions(input: Record<string, unknown>): Question[] | nul
 export function emptyDraft(question: Question, input: Record<string, unknown>): QuestionDraft {
   const raw = (input.questions as any[])?.find?.((entry) => entry?.question === question.question);
   const initial = optionalNumber(raw?.defaultValue);
-  return { selected: [], text: question.kind === 'number' && initial !== null ? String(initial) : '' };
+  return { selected: [], text: question.kind === 'number' && initial !== null ? String(initial) : '', aside: '' };
 }
 
 // 1 問の答え。答えになっていなければ null。複数選択はカンマ区切り (Claude Code の tool_result と同じ形)
@@ -78,20 +78,39 @@ export function collectAnswers(questions: Question[], drafts: QuestionDraft[]): 
   return answers;
 }
 
-// 選択肢を押した時の選択の切り替え。単一選択は置き換え (同じものを押すと外す) で、自由記述も消す。複数選択は反転
+// 選択肢を押した時の選択の切り替え。単一選択は置き換え (同じものを押すと外す)、複数選択は反転。
+// 単一選択で選ぶと自由記述は text から aside へ退避する (text は空になるので、退避を出さない画面は前と同じに見える)。
+// 選んでいた選択肢を外した時は、退避した文字を答えに戻す
 export function toggleOption(question: Question, draft: QuestionDraft, label: string): void {
   if (draft.selected.includes(label)) {
     draft.selected = draft.selected.filter((selected) => selected !== label);
+    if (draft.selected.length === 0) restoreSetAsideText(draft);
   } else if (question.multiSelect) {
     draft.selected = [...draft.selected, label];
   } else {
     draft.selected = [label];
+    if (draft.text.trim()) draft.aside = draft.text;
     draft.text = '';
   }
 }
 
-// 入力欄の文字。単一選択では自由記述が選択肢の代わりなので、書き始めたら選択を外す
+// 入力欄の文字。単一選択では自由記述が選択肢の代わりなので、書き始めたら選択を外す。
+// 退避した文字を出している画面では、それを書き換えた値が届くので、退避は捨てる
 export function setText(question: Question, draft: QuestionDraft, text: string): void {
   draft.text = text;
+  draft.aside = '';
   if (question.kind === 'choice' && !question.multiSelect && text) draft.selected = [];
+}
+
+// 選択肢を選んだために送られない自由記述が退避してあるか (画面で薄く出す)
+export function isTextSetAside(draft: QuestionDraft): boolean {
+  return draft.aside !== '';
+}
+
+// 退避した自由記述を答えに戻す (選択を外す)。書き直さずに自由記述へ戻すため、入力欄を押した時に呼ぶ
+export function restoreSetAsideText(draft: QuestionDraft): void {
+  if (!draft.aside) return;
+  draft.text = draft.aside;
+  draft.aside = '';
+  draft.selected = [];
 }

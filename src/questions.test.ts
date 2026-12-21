@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createClaudeProtocol } from './claude.ts';
-import { collectAnswers, emptyDraft, formatAnswer, parseQuestions, setText, toggleOption } from './questions.ts';
+import { collectAnswers, emptyDraft, formatAnswer, isTextSetAside, parseQuestions, setText, toggleOption, restoreSetAsideText } from './questions.ts';
 import type { ChatHost, Item, ProtocolOptions, QuestionItem } from './types.ts';
 
 const input = {
@@ -82,7 +82,7 @@ describe('parseQuestions', () => {
     // Assert
     expect(questions[0]).toMatchObject({ kind: 'text', description: 'Lowercase', placeholder: 'e.g. foo', options: [] });
     expect(questions[1]).toMatchObject({ kind: 'number', min: 1, max: 10, step: 1, unit: 'px' });
-    expect(emptyDraft(questions[1], raw)).toEqual({ selected: [], text: '4' });
+    expect(emptyDraft(questions[1], raw)).toEqual({ selected: [], text: '4', aside: '' });
   });
 
   it('returns null for input that is not a question (so it is shown as a plain permission)', () => {
@@ -138,6 +138,93 @@ describe('answers', () => {
     toggleOption(question, draft, 'Detailed');
     expect(draft.text).toBe('');
     expect(formatAnswer(question, draft)).toBe('Detailed');
+  });
+
+  it('sets the free text aside when an option is chosen, keeping it across option changes', () => {
+    // Arrange
+    const question = parseQuestions(input)![0];
+    const draft = emptyDraft(question, input);
+    setText(question, draft, 'Table');
+
+    // Act
+    toggleOption(question, draft, 'Summary');
+    toggleOption(question, draft, 'Detailed');
+
+    // Assert
+    expect(draft).toEqual({ selected: ['Detailed'], text: '', aside: 'Table' });
+    expect(isTextSetAside(draft)).toBe(true);
+    expect(formatAnswer(question, draft)).toBe('Detailed');
+  });
+
+  it('brings the set-aside text back as the answer, by restoring it or by pressing the chosen option off', () => {
+    // Arrange
+    const question = parseQuestions(input)![0];
+    const restored = emptyDraft(question, input);
+    const pressedOff = emptyDraft(question, input);
+    for (const draft of [restored, pressedOff]) {
+      setText(question, draft, 'Table');
+      toggleOption(question, draft, 'Detailed');
+    }
+
+    // Act
+    restoreSetAsideText(restored);
+    toggleOption(question, pressedOff, 'Detailed');
+
+    // Assert
+    for (const draft of [restored, pressedOff]) {
+      expect(draft).toEqual({ selected: [], text: 'Table', aside: '' });
+      expect(formatAnswer(question, draft)).toBe('Table');
+    }
+  });
+
+  it('drops the set-aside text when the box is edited, keeping the option if the box is emptied', () => {
+    // Arrange
+    const question = parseQuestions(input)![0];
+    const emptied = emptyDraft(question, input);
+    const edited = emptyDraft(question, input);
+    for (const draft of [emptied, edited]) {
+      setText(question, draft, 'Table');
+      toggleOption(question, draft, 'Detailed');
+    }
+
+    // Act
+    setText(question, emptied, '');
+    setText(question, edited, 'Table!');
+
+    // Assert
+    expect(emptied).toEqual({ selected: ['Detailed'], text: '', aside: '' });
+    expect(formatAnswer(question, emptied)).toBe('Detailed');
+    expect(edited).toEqual({ selected: [], text: 'Table!', aside: '' });
+    expect(formatAnswer(question, edited)).toBe('Table!');
+  });
+
+  it('does not set aside text that is only spaces', () => {
+    // Arrange
+    const question = parseQuestions(input)![0];
+    const draft = emptyDraft(question, input);
+    setText(question, draft, '  ');
+
+    // Act
+    toggleOption(question, draft, 'Summary');
+    restoreSetAsideText(draft);
+
+    // Assert
+    expect(isTextSetAside(draft)).toBe(false);
+    expect(formatAnswer(question, draft)).toBe('Summary');
+  });
+
+  it('never sets the free text aside for a multi-select question (it is sent with the options)', () => {
+    // Arrange
+    const question = parseQuestions(input)![1];
+    const draft = emptyDraft(question, input);
+    setText(question, draft, 'Appendix');
+
+    // Act
+    toggleOption(question, draft, 'Introduction');
+
+    // Assert
+    expect(isTextSetAside(draft)).toBe(false);
+    expect(formatAnswer(question, draft)).toBe('Introduction, Appendix');
   });
 
   it('keeps a question named __proto__ as an own property of the answers', () => {
