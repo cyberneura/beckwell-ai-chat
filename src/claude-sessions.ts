@@ -77,3 +77,9 @@ export function parseHistory(output: string): HistoryEntry[] {
   }
   return entries;
 }
+
+// アプリが記録の一部を省いた時に先頭へ出す「@@omitted <古い行の数> <長すぎる行の数>」。無ければ省いていない
+export function parseOmitted(output: string): { earlier: number; tooLong: number } {
+  const match = output.match(/^@@omitted (\d+) (\d+)$/m);
+  return { earlier: Number(match?.[1] ?? 0), tooLong: Number(match?.[2] ?? 0) };
+}

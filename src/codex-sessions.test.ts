@@ -105,6 +105,24 @@ describe('createCodexProtocol の再開', () => {
     expect(items[100]).toEqual({ kind: 'user', text: '入力 102' });
   });
 
+  it('fullHistory なら、過去のターンが多くても全部並べる', async () => {
+    // Arrange
+    const { host, items, written } = createHost();
+    const protocol = createCodexProtocol(host, { ...options('thread-old'), fullHistory: true });
+    const turns = Array.from({ length: 103 }, (_, index) => ({
+      items: [{ type: 'userMessage', id: `u${index}`, content: [{ type: 'text', text: `入力 ${index}` }] }],
+    }));
+
+    // Act
+    const request = await initialize(protocol, written);
+    protocol.handleMessage({ id: request.id, result: { cwd: '/work', thread: { id: 'thread-old', turns } } });
+
+    // Assert
+    expect(items.length).toBe(104);
+    expect(items[0]).toEqual({ kind: 'user', text: '入力 0' });
+    expect(items[102]).toEqual({ kind: 'user', text: '入力 102' });
+  });
+
   it('新しく始める時は thread/start を送り、一覧は同じディレクトリの他のスレッドだけにする', async () => {
     // Arrange
     const { host, items, written } = createHost();

@@ -77,6 +77,10 @@ Codex がプロセスとしては動いているのに、スレッドを始め�
 - `requireNoMcpTools`: ツールを持つ MCP サーバーが残っていれば、スレッドを始めない (MCP のツールはサンドボックスの
   外で動く)。断った時の文面は `mcpToolsRemainMessage` で変えられる
 - `replayHistory: false`: 続きから始めても、過去のターンを画面に並べない (画面の項目を自分で残しているアプリ用)
+- `fullHistory: true`: 続きから始めた時に、過去のターンを全部並べる (既定は新しい側の 100 ターンで、省いた数を `note` で出す)
+
+Claude Code の記録は `readClaudeSessions` を渡すアプリが読むので、どこまで読むかもアプリが決める。一部を省いた時は、
+出力の先頭に `@@omitted <古い行の数> <長すぎる行の数>` の行を付けると、エンジンが省いた数を `note` で出す。
 
 ## アプリのツール (`ProtocolOptions.hostTools`)
 

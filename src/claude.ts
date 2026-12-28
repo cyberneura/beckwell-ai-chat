@@ -13,7 +13,7 @@ import {
   parseHostCommand,
   type HostCommand,
 } from './claude-commands.ts';
-import { parseHistory, parseSessionList, userText } from './claude-sessions.ts';
+import { parseHistory, parseOmitted, parseSessionList, userText } from './claude-sessions.ts';
 import { parseQuestions } from './questions.ts';
 import { finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type QuestionItem } from './types.ts';
 
@@ -399,7 +399,11 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   // 続きから始めるセッションの、それまでの会話を画面に並べる (stream-json は過去の会話を送ってこない)
   async function showHistory(sessionId: string) {
     try {
-      const entries = parseHistory(await options.readClaudeSessions(sessionId));
+      const output = await options.readClaudeSessions(sessionId);
+      const entries = parseHistory(output);
+      const omitted = parseOmitted(output);
+      if (omitted.earlier > 0) host.note(`(${omitted.earlier} earlier entries are not shown)`);
+      if (omitted.tooLong > 0) host.note(`(${omitted.tooLong} entries are too long to show)`);
       for (const entry of entries) {
         if (entry.type === 'assistant') {
           handleAssistant(entry.message);
