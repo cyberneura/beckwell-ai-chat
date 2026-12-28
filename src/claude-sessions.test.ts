@@ -150,6 +150,24 @@ describe('createClaudeProtocol の再開', () => {
     ]);
   });
 
+  it('記録の一部が省かれていたら、会話の前にその数を出す', async () => {
+    // Arrange
+    const line = '{"type":"user","message":{"content":"@@omitted 9 9"}}';
+    const start = async (output: string) => {
+      const { host, items } = createHost();
+      await createClaudeProtocol(host, { resume: 'aaaa-1111', readClaudeSessions: async () => output }).start();
+      return items.filter((item) => item.kind === 'note' || item.kind === 'user').map((item) => item.text);
+    };
+
+    // Act
+    const shortened = await start(`@@omitted 12 3\n${line}\n`);
+    const whole = await start(`${line}\n`);
+
+    // Assert: 会話の中に同じ文字があっても、省いた知らせとは読まない
+    expect(shortened).toEqual(['(12 earlier entries are not shown)', '(3 entries are too long to show)', '@@omitted 9 9', 'resumed session aaaa-1111']);
+    expect(whole).toEqual(['@@omitted 9 9', 'resumed session aaaa-1111']);
+  });
+
   it('記録を読めなくても、理由を出して ready にする', async () => {
     // Arrange
     const { host, items, ready } = createHost();

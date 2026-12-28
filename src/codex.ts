@@ -165,8 +165,9 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
 
   // 続きから始めたスレッドの、それまでの会話を画面に並べる
   function showHistory(turns: any[]) {
-    if (turns.length > HISTORY_TURNS) host.note(`(${turns.length - HISTORY_TURNS} earlier turns are not shown)`);
-    for (const turn of turns.slice(-HISTORY_TURNS)) {
+    const omitted = options.fullHistory ? 0 : Math.max(0, turns.length - HISTORY_TURNS);
+    if (omitted > 0) host.note(`(${omitted} earlier turns are not shown)`);
+    for (const turn of turns.slice(omitted)) {
       for (const item of turn.items ?? []) {
         if (item.type === 'userMessage') {
           const text = (item.content ?? [])

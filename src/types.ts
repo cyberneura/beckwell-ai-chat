@@ -59,6 +59,8 @@ export type ProtocolOptions = {
   resume: string | null;
   // 続きから始めた時に、過去の会話を画面に並べるか。プロセスを起動し直しても画面の項目を残すアプリは false にする
   replayHistory?: boolean;
+  // Codex で、過去のターンを数で切らずに全部並べる。Claude の記録をどこまで読むかは、readClaudeSessions を渡すアプリが決める
+  fullHistory?: boolean;
   // Codex の initialize で名乗るクライアント (既定は Beckwell)
   clientInfo?: { name: string; title: string; version: string };
   // Codex の thread/start と thread/resume に足すパラメーター (サンドボックス、承認の方針、指示、モデル)。
