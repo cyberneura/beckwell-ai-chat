@@ -36,6 +36,10 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 
 - `types.ts`: 画面に並べる項目 (`Item`)、画面への口 (`ChatHost`)、プロトコル (`ChatProtocol`)
 - `host-tools.ts`: アプリが用意するツール (`hostTools`) を、Claude Code の MCP と Codex の dynamicTools の形に合わせる
+- 権限確認の「今後は聞かない」: Claude Code が提案したルール (`permission_suggestions`) のうち、リポジトリの `.claude/settings.local.json` に
+  許可を足すものだけが `permission` の項目の `suggestions` に載る。画面はルールを全部見せて選ばせ、選ばれたものを
+  `respondPermission(item, 'allow', suggestion)` に渡す。渡さなければ今までどおり 1 回だけの許可になる。管理者がルールを制限している時
+  (`managed_rules_only`) と、モードの変更などほかの種類の提案は載らない。Codex と ACP は対応しない
 - `questions.ts`: Claude Code の AskUserQuestion の解釈と答えの組み立て。単一選択で自由記述を書いた後に選択肢を押すと、文字は `QuestionDraft.aside` に退避する (答えには入らない)。画面に出すなら `isTextSetAside` で薄く出し、入力欄を押した時に `restoreSetAsideText` で戻す
 - `claude-commands.ts`: Claude Code の対話画面だけのコマンド (`/remote-control` (`/rc`)・`/sandbox`・`/status`・
   `/permissions`・`/plan`) の入力の解釈と、結果の Markdown。コマンドと結果は `command` の項目 (ターンの区切りにならない) で並ぶ。stream-json に送ると `isn't available in this environment`

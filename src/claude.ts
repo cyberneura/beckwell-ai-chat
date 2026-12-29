@@ -15,7 +15,7 @@ import {
 } from './claude-commands.ts';
 import { parseHistory, parseOmitted, parseSessionList, userText } from './claude-sessions.ts';
 import { parseQuestions } from './questions.ts';
-import { finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type QuestionItem } from './types.ts';
+import { finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type PermissionSuggestion, type ProtocolOptions, type QuestionItem } from './types.ts';
 
 // 自分が送る control_request の ID
 const INITIALIZE_REQUEST_ID = 'initialize';
@@ -42,6 +42,38 @@ export function parseBackgroundTask(task: any): BackgroundTask | null {
 }
 
 const LOCAL_COMMAND_OUTPUT = /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/;
+
+// 権限確認に付く提案のうち、リポジトリの設定 (localSettings) に許可のルールを足すもの。モードの変更やほかの保存先は出さない。
+// 読めない形のものは捨てる (画面に見せられないものを保存させない)
+function permissionSuggestions(request: any): PermissionSuggestion[] {
+  // 管理者が allowManagedPermissionRulesOnly を設定している印。足したルールは効かないので出さない (Claude Code 2.1.357 で確かめた)
+  if (request.managed_rules_only) return [];
+  if (!Array.isArray(request.permission_suggestions)) return [];
+  const suggestions: PermissionSuggestion[] = [];
+  for (const update of request.permission_suggestions) {
+    if (update?.type !== 'addRules' || update.behavior !== 'allow' || update.destination !== 'localSettings') continue;
+    if (!Array.isArray(update.rules) || update.rules.length === 0) continue;
+    const readable = update.rules.every(
+      (rule: any) =>
+        typeof rule?.toolName === 'string' && rule.toolName !== '' && (rule.ruleContent === undefined || typeof rule.ruleContent === 'string'),
+    );
+    if (!readable) continue;
+    suggestions.push({
+      rules: update.rules.map((rule: any) => ({ toolName: rule.toolName, ...(rule.ruleContent === undefined ? {} : { content: rule.ruleContent }) })),
+    });
+  }
+  return suggestions;
+}
+
+// 送るのは画面に見せたルールだけ。受け取った提案をそのまま返すと、読んでいない項目まで許してしまう
+function permissionUpdate(suggestion: PermissionSuggestion) {
+  return {
+    type: 'addRules',
+    rules: suggestion.rules.map((rule) => ({ toolName: rule.toolName, ...(rule.content === undefined ? {} : { ruleContent: rule.content }) })),
+    behavior: 'allow',
+    destination: 'localSettings',
+  };
+}
 
 export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): ChatProtocol {
   let nextSetModelId = 1;
@@ -294,6 +326,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         });
         return;
       }
+      const suggestions = permissionSuggestions(request);
       host.push({
         kind: 'permission',
         requestId: event.request_id,
@@ -301,6 +334,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         description: request.description ?? '',
         input,
         decision: prior ? (allowed ? 'allow' : 'deny') : null,
+        ...(suggestions.length > 0 ? { suggestions } : {}),
       });
       return;
     }
@@ -656,10 +690,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       });
     },
 
-    async respondPermission(item: PermissionItem, decision: PermissionDecision) {
+    async respondPermission(item: PermissionItem, decision: PermissionDecision, suggestion?: PermissionSuggestion) {
+      // この要求で見せた提案だけを保存させる (ほかの要求の提案が渡されたら、1 回だけの許可にする)
+      const chosen = JSON.stringify(suggestion);
+      const offered = item.suggestions?.find((candidate) => JSON.stringify(candidate) === chosen);
       const response =
         decision === 'allow'
-          ? { behavior: 'allow', updatedInput: item.input }
+          ? { behavior: 'allow', updatedInput: item.input, ...(offered ? { updatedPermissions: [permissionUpdate(offered)] } : {}) }
           : { behavior: 'deny', message: 'The user denied this tool call.' };
       const written = await host.write({
         type: 'control_response',
