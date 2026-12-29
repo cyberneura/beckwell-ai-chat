@@ -5,7 +5,8 @@ export type Item =
   | { kind: 'text'; id?: string; text: string; streaming: boolean }
   | { kind: 'thinking'; id?: string; text: string; streaming: boolean }
   | { kind: 'tool_use'; toolUseId: string; name: string; input: Record<string, unknown>; result: string | null; isError: boolean }
-  | { kind: 'permission'; requestId: string | number; toolName: string; description: string; input: Record<string, unknown>; decision: PermissionDecision | null }
+  // suggestions は「今後は聞かない」として保存できるルール (エージェントが提案した時だけ。無ければ項目ごと無い)
+  | { kind: 'permission'; requestId: string | number; toolName: string; description: string; input: Record<string, unknown>; decision: PermissionDecision | null; suggestions?: PermissionSuggestion[] }
   // エージェントが利用者に選択肢を示して尋ねる (Claude の AskUserQuestion)。answers は答えた後の、質問文 → 答え
   | { kind: 'question'; requestId: string | number; input: Record<string, unknown>; title: string; questions: Question[]; decision: QuestionDecision | null; answers: Record<string, string> }
   // at はターンが終わった時刻 (ミリ秒)。再生した過去の出力では分からないので null
@@ -18,6 +19,12 @@ export type Item =
 // cancelled は、エージェントが要求を取り下げた (Claude の control_cancel_request。Remote Control で別の端末から答えた時など)
 export type PermissionDecision = 'allow' | 'deny' | 'cancelled';
 export type PermissionItem = Extract<Item, { kind: 'permission' }>;
+// 許可と一緒に保存できるルールの組。利用者が選ぶ前に、画面は rules を省略せずに全部見せる。
+// 保存先は作業ディレクトリのリポジトリの設定 (Claude の .claude/settings.local.json) だけ
+export type PermissionSuggestion = {
+  // content が無いルールは、そのツールの全部を許す
+  rules: { toolName: string; content?: string }[];
+};
 export type QuestionDecision = 'answered' | 'declined' | 'cancelled';
 export type QuestionItem = Extract<Item, { kind: 'question' }>;
 
@@ -164,7 +171,8 @@ export type ChatProtocol = {
   send(text: string, options?: { cwd?: string }): Promise<void>;
   // 会話を起動し直さずに、次のターンから作業ディレクトリを変えられるか (send の cwd)
   supportsWorkingDirectory?: boolean;
-  respondPermission(item: PermissionItem, decision: PermissionDecision): Promise<void>;
+  // suggestion は item.suggestions のうち、利用者が選んだもの。渡すと許可した上でルールを保存させる (allow の時だけ。対応しないエージェントは無視する)
+  respondPermission(item: PermissionItem, decision: PermissionDecision, suggestion?: PermissionSuggestion): Promise<void>;
   // 質問に答える (answers は質問文 → 答え)。null は答えずに断る。質問の項目を出すエージェントだけが持つ
   answerQuestion?(item: QuestionItem, answers: Record<string, string> | null): Promise<void>;
   // 起動したままモデルを切り替える (できないエージェントには無い)。空文字は既定のモデル
