@@ -98,6 +98,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   // 前の接続までに claude に渡した利用者のメッセージ (beckwell_sent) のうち、写しがまだ届いていないもの。
   // ターンは渡した行で数え、写しでは数えない (スラッシュコマンドは写しを返さないので、その応答中に切れると busy が戻らない)
   const sentBefore: string[] = [];
+  // awaitingEcho の先頭のうち、result が届いていて、もう返事を待っていないものの数 (スラッシュコマンドは写しを返さないので、残り続ける)
+  let answeredUnechoed = 0;
   // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
   let interruptRequestId: string | null = null;
   // バックグラウンドで動いているタスク (task_id → タスク)。background_tasks_changed が一覧そのものを送ってくるので、
@@ -554,10 +556,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             const sent = replaying ? -1 : awaitingEcho.indexOf(content);
             if (sent >= 0) {
               awaitingEcho.splice(0, sent + 1);
+              // 先に届いた result は、Claude が自分で始めたターンのものだった。このメッセージの応答はこれから始まる
+              if (sent < answeredUnechoed) host.setBusy(++outstanding > 0);
+              answeredUnechoed = Math.max(0, answeredUnechoed - sent - 1);
             } else {
               const text = userText(content);
               const earlier = sentBefore.indexOf(content);
-              if (earlier >= 0) sentBefore.splice(earlier, 1);
+              if (earlier >= 0) sentBefore.splice(0, earlier + 1);
               if (text) {
                 host.push({ kind: 'user', text });
                 if (earlier < 0) outstanding++;
@@ -617,7 +622,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           break;
         }
         case 'result': {
-          outstanding = Math.max(0, outstanding - 1);
+          // 応答中に届いたメッセージは今のターンに入り、result は 1 回しか届かない (2.1.358 で確認)。
+          // 写しが届いたものは読まれているので、この result より後に終わりを待つのは、写しがまだのものだけ
+          outstanding = Math.max(0, Math.min(outstanding - 1, awaitingEcho.length - answeredUnechoed + sentBefore.length));
+          if (outstanding === 0) {
+            answeredUnechoed = awaitingEcho.length;
+            sentBefore.length = 0;
+          }
           host.setBusy(options.persistent ? outstanding > 0 : false);
           // 中止を求めたが、その前にターンが終わっていた時 (success) は中止扱いにしない
           const interrupted = interrupting && event.subtype !== 'success';
@@ -664,6 +675,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         const index = awaitingEcho.lastIndexOf(text);
         if (index >= 0) {
           awaitingEcho.splice(index, 1);
+          answeredUnechoed = Math.min(answeredUnechoed, awaitingEcho.length);
           outstanding = Math.max(0, outstanding - 1);
         }
       }
