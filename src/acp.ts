@@ -1,6 +1,6 @@
 // ACP (Agent Client Protocol) を話すエージェントの解釈。stdio の改行区切りの JSON-RPC 2.0。
 // OpenCode (`opencode acp`) で確かめている (1.19.6)
-import { finishInterruptedTurn, generatedIdPrefix, stringifyContent, type ChatHost, type ChatProtocol, type ModelChoice, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types.ts';
+import { contextUsage, finishInterruptedTurn, generatedIdPrefix, stringifyContent, type ChatHost, type ChatProtocol, type ModelChoice, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types.ts';
 
 type ResponseHandler = { onResult: (result: any) => void; onError?: (message: string) => void };
 
@@ -223,7 +223,8 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
       case 'usage_update': {
         const used = Number(update.used ?? 0);
         const size = Number(update.size ?? 0);
-        const parts = [size > 0 ? `context ${Math.round((used / size) * 100)}%` : null];
+        host.setContextUsage?.(contextUsage(update.used, update.size));
+        const parts = [size > 0 && !host.setContextUsage ? `context ${Math.round((used / size) * 100)}%` : null];
         if (update.cost && typeof update.cost.amount === 'number' && update.cost.amount > 0) parts.push(`$${update.cost.amount.toFixed(2)}`);
         const text = parts.filter(Boolean).join(' · ');
         host.setUsage(text || null);
@@ -237,7 +238,10 @@ export function createAcpProtocol(host: ChatHost, options: ProtocolOptions, acp:
     if (!Array.isArray(configOptions)) return;
     for (const option of configOptions) {
       if (option?.category === 'model' || option?.id === 'model') {
+        const before = model;
         model = String(option.currentValue ?? model);
+        // モデルごとに上限が違う。OpenCode は次のターンの終わりまで新しい値を送らない (2.4.4 で確認)
+        if (before && model !== before) host.setContextUsage?.(null);
         const choices: ModelChoice[] = (option.options ?? [])
           .filter((choice: any) => typeof choice?.value === 'string')
           .map((choice: any) => ({ value: choice.value, label: String(choice.name ?? choice.value) }));

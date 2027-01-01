@@ -123,6 +123,11 @@ export type ChatHost = {
   setSession(session: SessionInfo | null): void;
   // 利用枠の表示 (例: "5h 25% · 7d 43%")
   setUsage(usage: string | null): void;
+  // 利用枠の使用率 (Claude / Codex)。届くたびに、分かっている枠の全体を渡す。setUsage も今までどおり呼ぶ
+  setRateLimits?(windows: RateLimitWindow[]): void;
+  // 会話のコンテキストの使用量。古くなった時 (/clear、compact、モデルの変更) と、分からない時は null。
+  // これがあれば、Claude では使用量を尋ねる要求 (get_context_usage) を送り、ACP では setUsage の文字列にコンテキストを含めない
+  setContextUsage?(usage: ContextUsage | null): void;
   // エージェントが報告した作業ディレクトリ
   setWorkingDirectory(cwd: string): void;
   // エージェントが報告した、使えるスラッシュコマンドとモデル
@@ -151,6 +156,18 @@ export type ChatHost = {
   // 終わると Claude Code が自分から次のターンを始める
   setBackgroundTasks?(tasks: BackgroundTask[]): void;
 };
+
+// 利用枠 1 つ。label は "5h" "7d" など。resetsAt は UNIX 時刻 (秒)。usedPercent は丸めていない値
+export type RateLimitWindow = { label: string; usedPercent: number; resetsAt: number | null; durationMinutes: number | null };
+
+// windowTokens はエージェントが報告した上限 (Claude では、自動 compact の枠があればその大きさ)
+export type ContextUsage = { usedTokens: number; windowTokens: number };
+
+// 上限や使用量が届いていない時は null (推測の上限で割合を出さない)
+export function contextUsage(usedTokens: unknown, windowTokens: unknown): ContextUsage | null {
+  const valid = typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens >= 0 && typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0;
+  return valid ? { usedTokens, windowTokens } : null;
+}
 
 export type RemoteControlState = { state: string; url: string | null };
 

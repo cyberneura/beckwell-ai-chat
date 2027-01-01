@@ -1,6 +1,6 @@
 // Codex の app-server (`codex app-server`) の解釈。stdio の JSON-RPC (改行区切り、`jsonrpc` フィールドは無い)
 import { codexDynamicTools, codexToolCall } from './host-tools.ts';
-import { finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type SessionSummary } from './types.ts';
+import { contextUsage, finishInterruptedTurn, stringifyContent, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type ProtocolOptions, type RateLimitWindow, type SessionSummary } from './types.ts';
 
 type ResponseHandler = { onResult: (result: any) => void; onError?: (message: string) => void };
 
@@ -206,6 +206,8 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
       }
       case 'thread/tokenUsage/updated':
         totalTokens = params.tokenUsage?.total?.totalTokens ?? totalTokens;
+        // total はスレッドの累計。今のコンテキストの大きさは、最後の応答の last
+        host.setContextUsage?.(contextUsage(params.tokenUsage?.last?.totalTokens, params.tokenUsage?.modelContextWindow));
         break;
       case 'account/rateLimits/updated': {
         // 変わった枠だけが届くことがあるので、届いた枠だけを前回の値に上書きして表示する
@@ -213,14 +215,19 @@ export function createCodexProtocol(host: ChatHost, options: ProtocolOptions): C
           const limit = params.rateLimits?.[key];
           if (limit && typeof limit === 'object') rateLimits[key] = limit;
         }
-        const window = (limit: any) => {
-          if (!limit) return null;
+        const limits = [rateLimits.primary, rateLimits.secondary].filter(Boolean);
+        const windows = limits.map((limit): RateLimitWindow => {
           const minutes = limit.windowDurationMins ?? 0;
-          const label = minutes >= 1440 ? `${Math.round(minutes / 1440)}d` : `${Math.round(minutes / 60)}h`;
-          return `${label} ${Math.round(limit.usedPercent ?? 0)}%`;
-        };
-        const parts = [window(rateLimits.primary), window(rateLimits.secondary)].filter(Boolean);
-        host.setUsage(parts.length ? parts.join(' · ') : null);
+          return {
+            label: minutes >= 1440 ? `${Math.round(minutes / 1440)}d` : `${Math.round(minutes / 60)}h`,
+            usedPercent: limit.usedPercent ?? 0,
+            resetsAt: typeof limit.resetsAt === 'number' ? limit.resetsAt : null,
+            durationMinutes: limit.windowDurationMins ?? null,
+          };
+        });
+        host.setUsage(windows.length ? windows.map(({ label, usedPercent }) => `${label} ${Math.round(usedPercent)}%`).join(' · ') : null);
+        // 使用率が分からない枠を 0% にしない
+        host.setRateLimits?.(windows.filter((_, i) => typeof limits[i].usedPercent === 'number'));
         break;
       }
       // 画面で答える前に、相手の側で片付いた承認。カードを押せないようにする

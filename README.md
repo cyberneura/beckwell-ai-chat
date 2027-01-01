@@ -67,6 +67,18 @@ export function createProtocol(agent: ChatAgent, host: ChatHost, options: Protoc
 - 子プロセスの起動・中継は各アプリの Rust 側にあり、エンジンは関わらない (`agent_start` の引数やイベント名は
   アプリごとに違う)。サンドボックス・承認の方針・MCP の扱いの安全面の差も、アプリの側にある
 
+## 使用率 (`ChatHost.setRateLimits` / `setContextUsage`)
+
+どちらも任意。持たないアプリでは、今までどおり `setUsage` の文字列だけを渡す。
+
+- `setRateLimits`: 利用枠 (5h / 7d など) の丸めていない使用率と、あればリセット時刻 (UNIX 時刻、秒)。Claude Code と Codex
+- `setContextUsage`: 会話のコンテキストの使用量と上限。エージェントが両方を報告した時だけ渡し、古くなったら null を渡す
+  - Claude Code: `get_context_usage` (`detail: "summary"`。トークンを数える API を呼ばない) を、最初の応答・ターンの終わり・compact・モデルの変更・
+    セッションの再開の時に尋ねる。ターンの途中は、メインの会話の応答の使用量で進める。2.1.358 で確かめた
+  - Codex: `thread/tokenUsage/updated` の `last.totalTokens` と `modelContextWindow`。0.174 で確かめた
+  - ACP (OpenCode): `usage_update` の `used` と `size`。`session/load` とモデルの変更の直後には届かない。OpenCode 2.4.4 で確かめた。
+    `setContextUsage` を持つアプリには、`setUsage` の文字列にコンテキストを含めない (費用だけになる)
+
 ## セッションを始められなかった時 (`ChatHost.startFailed`)
 
 Codex がプロセスとしては動いているのに、スレッドを始められないことがある (`initialize` / `thread/start` の失敗、

@@ -15,7 +15,7 @@ import {
 } from './claude-commands.ts';
 import { parseHistory, parseOmitted, parseSessionList, userText } from './claude-sessions.ts';
 import { parseQuestions } from './questions.ts';
-import { finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type PermissionSuggestion, type ProtocolOptions, type QuestionItem } from './types.ts';
+import { contextUsage, finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type PermissionSuggestion, type ProtocolOptions, type QuestionItem } from './types.ts';
 
 // 自分が送る control_request の ID
 const INITIALIZE_REQUEST_ID = 'initialize';
@@ -154,6 +154,47 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         resolve({ subtype: 'error', error: 'Could not send the request' });
       });
     });
+  }
+
+  // 最後に届いた、コンテキストの上限。ターンの途中は、これと応答の使用量から出す
+  let contextWindow: number | null = null;
+  // 尋ね直した後や /clear の後に届いた、古い応答を捨てるための番号
+  let contextRequest = 0;
+  // 返事を待っているか、断られた。応答が届くたびに尋ね直さない (次はターンの終わりに尋ねる)
+  let contextAsked = false;
+
+  // コンテキストの使用量を Claude Code に尋ねる。summary はトークンを数える API を呼ばない。応えない古い版では何も出さない
+  async function refreshContextUsage() {
+    if (!host.setContextUsage || replaying) return;
+    const serial = ++contextRequest;
+    contextAsked = true;
+    const response = await request(COMMAND_REQUEST_PREFIX, { subtype: 'get_context_usage', detail: 'summary' });
+    if (serial !== contextRequest) return;
+    const usage = response?.subtype === 'success' ? contextUsage(response.response?.totalTokens, response.response?.maxTokens) : null;
+    contextWindow = usage?.windowTokens ?? null;
+    host.setContextUsage(usage);
+  }
+
+  function forgetContextUsage() {
+    contextRequest++;
+    contextWindow = null;
+    host.setContextUsage?.(null);
+  }
+
+  // メインの会話の応答だけを見る (サブエージェントの応答には parent_tool_use_id が付く)
+  function trackContextUsage(event: any) {
+    if (!host.setContextUsage || replaying || event.parent_tool_use_id) return;
+    const usage = event.message?.usage;
+    const used = (usage?.input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0);
+    // Claude Code が自分で作った応答 (/context など) の使用量は 0
+    if (!used) return;
+    if (contextWindow === null) {
+      if (!contextAsked) void refreshContextUsage();
+    } else {
+      // この応答より前に尋ねたものの返事は、もう古い
+      contextRequest++;
+      host.setContextUsage(contextUsage(used, contextWindow));
+    }
   }
 
   // 今行っているコマンドが失敗したか (コマンドは 1 つずつ行うので、1 つの変数でよい)
@@ -397,6 +438,11 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     }
     if (requestId.startsWith(SET_MODEL_REQUEST_PREFIX)) {
       if (response.subtype === 'error') host.note(`Could not change the model: ${stringifyContent(response.error)}`, 'error');
+      else if (!replaying) {
+        // モデルごとに上限が違う
+        forgetContextUsage();
+        void refreshContextUsage();
+      }
       return;
     }
     // initialize に応えない古い Claude Code では、補完とモデルの一覧が出ないだけにする
@@ -471,6 +517,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       // 永続セッションは、それまでの出力を並べ終えてから送らせる (busy かどうかも再生の最後で決まる)
       await replayed;
       host.setReady(true);
+      // 新しい会話では、最初の応答が届いてから尋ねる
+      if (options.resume || options.persistent) void refreshContextUsage();
     },
 
     async listSessions() {
@@ -517,6 +565,9 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             setPermissionMode(event.permissionMode);
           } else if (event.subtype === 'status') {
             setPermissionMode(event.permissionMode);
+          } else if (event.subtype === 'compact_boundary') {
+            forgetContextUsage();
+            void refreshContextUsage();
           } else if (event.subtype === 'bridge_state') {
             handleBridgeState(event);
           } else if (event.subtype === 'background_tasks_changed' && Array.isArray(event.tasks)) {
@@ -543,6 +594,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           break;
         case 'assistant':
           handleAssistant(event.message);
+          trackContextUsage(event);
           break;
         case 'user': {
           // set_model などの結果は、利用者のメッセージの形で届く
@@ -597,6 +649,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         // /clear で会話が始め直された。この後の init イベントで新しいセッション ID が届く
         case 'conversation_reset':
           host.clear();
+          forgetContextUsage();
           host.note('(conversation cleared)');
           break;
         case 'control_request':
@@ -619,6 +672,12 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             typeof window?.utilization === 'number' ? `${label} ${Math.round(window.utilization * 100)}%` : null;
           const parts = [part('5h', windows?.five_hour), part('7d', windows?.seven_day)].filter(Boolean);
           if (parts.length) host.setUsage(parts.join(' · '));
+          const limits = ([['5h', windows?.five_hour, 300], ['7d', windows?.seven_day, 10080]] as const).flatMap(([label, window, durationMinutes]) =>
+            typeof window?.utilization === 'number'
+              ? [{ label, usedPercent: window.utilization * 100, resetsAt: typeof window.resetsAt === 'number' ? window.resetsAt : null, durationMinutes }]
+              : [],
+          );
+          if (limits.length) host.setRateLimits?.(limits);
           break;
         }
         case 'result': {
@@ -655,6 +714,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           } else if (event.is_error) {
             host.note(stringifyContent(event.result ?? event.errors ?? 'error'), 'error');
           }
+          void refreshContextUsage();
           break;
         }
       }
