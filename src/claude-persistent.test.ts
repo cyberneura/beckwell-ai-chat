@@ -235,3 +235,81 @@ describe('永続セッションの再生 (Claude)', () => {
     expect(state.ready).toBe(true);
   });
 });
+
+describe('ターンに取り込まれたメッセージ (永続セッション)', () => {
+  const user = (content: string) => ({ type: 'user', message: { role: 'user', content } });
+
+  // Claude Code 2.1.358 で確認: 応答中に届いたメッセージは動いているターンに入り、result は 1 回だけ届く
+  it('別の端末から届いて今のターンに入ったメッセージで、応答中のまま残らない', async () => {
+    const { host, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    protocol.handleMessage({ type: 'beckwell_live' });
+    await protocol.send('mine');
+    protocol.handleMessage(user('mine'));
+    protocol.handleMessage(user('from the phone'));
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 2 });
+    expect(state.busy).toBe(false);
+  });
+
+  it('再生でも同じ', () => {
+    const { host, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    for (const content of ['a', 'b']) protocol.handleMessage({ type: 'beckwell_sent', payload: user(content) });
+    protocol.handleMessage(user('a'));
+    protocol.handleMessage(user('b'));
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 2 });
+    protocol.handleMessage({ type: 'beckwell_live' });
+    expect(state.busy).toBe(false);
+  });
+
+  it('写しがまだ届いていないメッセージは、前のターンの result では終わらない', async () => {
+    const { host, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    protocol.handleMessage({ type: 'beckwell_sent', payload: user('before') });
+    protocol.handleMessage(user('before'));
+    protocol.handleMessage({ type: 'beckwell_live' });
+    await protocol.send('mine');
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1 });
+    expect(state.busy).toBe(true);
+  });
+
+  it('写しを返さなかったスラッシュコマンドが残っていても、応答中のまま残らない', async () => {
+    const { host, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    const result = { type: 'result', subtype: 'success', num_turns: 1 };
+    protocol.handleMessage({ type: 'beckwell_sent', payload: user('/clear') });
+    protocol.handleMessage(result);
+    protocol.handleMessage({ type: 'beckwell_live' });
+    await protocol.send('/compact');
+    protocol.handleMessage(result);
+    protocol.handleMessage(user('from the phone'));
+    protocol.handleMessage(user('from the phone too'));
+    protocol.handleMessage(result);
+    expect(state.busy).toBe(false);
+  });
+
+  it('再生の中で、写しを返さないコマンドの後のメッセージがまとめて答えられていても、応答中のまま残らない', () => {
+    const { host, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    for (const content of ['/clear', 'a', 'b']) protocol.handleMessage({ type: 'beckwell_sent', payload: user(content) });
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1 });
+    protocol.handleMessage(user('a'));
+    protocol.handleMessage(user('b'));
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 2 });
+    protocol.handleMessage({ type: 'beckwell_live' });
+    expect(state.busy).toBe(false);
+  });
+
+  it('Claude が自分で始めたターンの result の後に写しが届いたら、応答中に戻す', async () => {
+    const { host, items, state } = createHost();
+    const protocol = createClaudeProtocol(host, persistentOptions);
+    protocol.handleMessage({ type: 'beckwell_live' });
+    await protocol.send('mine');
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1 });
+    protocol.handleMessage(user('mine'));
+    expect(state.busy).toBe(true);
+    expect(items.filter((item) => item.kind === 'user')).toEqual([]);
+    protocol.handleMessage({ type: 'result', subtype: 'success', num_turns: 1 });
+    expect(state.busy).toBe(false);
+  });
+});

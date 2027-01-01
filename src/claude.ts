@@ -15,7 +15,7 @@ import {
 } from './claude-commands.ts';
 import { parseHistory, parseOmitted, parseSessionList, userText } from './claude-sessions.ts';
 import { parseQuestions } from './questions.ts';
-import { finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type PermissionSuggestion, type ProtocolOptions, type QuestionItem } from './types.ts';
+import { contextUsage, finishInterruptedTurn, stringifyContent, type BackgroundTask, type ChatHost, type ChatProtocol, type PermissionDecision, type PermissionItem, type PermissionSuggestion, type ProtocolOptions, type QuestionItem } from './types.ts';
 
 // 自分が送る control_request の ID
 const INITIALIZE_REQUEST_ID = 'initialize';
@@ -98,6 +98,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
   // 前の接続までに claude に渡した利用者のメッセージ (beckwell_sent) のうち、写しがまだ届いていないもの。
   // ターンは渡した行で数え、写しでは数えない (スラッシュコマンドは写しを返さないので、その応答中に切れると busy が戻らない)
   const sentBefore: string[] = [];
+  // awaitingEcho の先頭のうち、result が届いていて、もう返事を待っていないものの数 (スラッシュコマンドは写しを返さないので、残り続ける)
+  let answeredUnechoed = 0;
   // 最後に送った中止の要求の ID。押し直した後に届いた、前の要求の失敗は無視する
   let interruptRequestId: string | null = null;
   // バックグラウンドで動いているタスク (task_id → タスク)。background_tasks_changed が一覧そのものを送ってくるので、
@@ -152,6 +154,47 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         resolve({ subtype: 'error', error: 'Could not send the request' });
       });
     });
+  }
+
+  // 最後に届いた、コンテキストの上限。ターンの途中は、これと応答の使用量から出す
+  let contextWindow: number | null = null;
+  // 尋ね直した後や /clear の後に届いた、古い応答を捨てるための番号
+  let contextRequest = 0;
+  // 返事を待っているか、断られた。応答が届くたびに尋ね直さない (次はターンの終わりに尋ねる)
+  let contextAsked = false;
+
+  // コンテキストの使用量を Claude Code に尋ねる。summary はトークンを数える API を呼ばない。応えない古い版では何も出さない
+  async function refreshContextUsage() {
+    if (!host.setContextUsage || replaying) return;
+    const serial = ++contextRequest;
+    contextAsked = true;
+    const response = await request(COMMAND_REQUEST_PREFIX, { subtype: 'get_context_usage', detail: 'summary' });
+    if (serial !== contextRequest) return;
+    const usage = response?.subtype === 'success' ? contextUsage(response.response?.totalTokens, response.response?.maxTokens) : null;
+    contextWindow = usage?.windowTokens ?? null;
+    host.setContextUsage(usage);
+  }
+
+  function forgetContextUsage() {
+    contextRequest++;
+    contextWindow = null;
+    host.setContextUsage?.(null);
+  }
+
+  // メインの会話の応答だけを見る (サブエージェントの応答には parent_tool_use_id が付く)
+  function trackContextUsage(event: any) {
+    if (!host.setContextUsage || replaying || event.parent_tool_use_id) return;
+    const usage = event.message?.usage;
+    const used = (usage?.input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0);
+    // Claude Code が自分で作った応答 (/context など) の使用量は 0
+    if (!used) return;
+    if (contextWindow === null) {
+      if (!contextAsked) void refreshContextUsage();
+    } else {
+      // この応答より前に尋ねたものの返事は、もう古い
+      contextRequest++;
+      host.setContextUsage(contextUsage(used, contextWindow));
+    }
   }
 
   // 今行っているコマンドが失敗したか (コマンドは 1 つずつ行うので、1 つの変数でよい)
@@ -395,6 +438,11 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
     }
     if (requestId.startsWith(SET_MODEL_REQUEST_PREFIX)) {
       if (response.subtype === 'error') host.note(`Could not change the model: ${stringifyContent(response.error)}`, 'error');
+      else if (!replaying) {
+        // モデルごとに上限が違う
+        forgetContextUsage();
+        void refreshContextUsage();
+      }
       return;
     }
     // initialize に応えない古い Claude Code では、補完とモデルの一覧が出ないだけにする
@@ -469,6 +517,8 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
       // 永続セッションは、それまでの出力を並べ終えてから送らせる (busy かどうかも再生の最後で決まる)
       await replayed;
       host.setReady(true);
+      // 新しい会話では、最初の応答が届いてから尋ねる
+      if (options.resume || options.persistent) void refreshContextUsage();
     },
 
     async listSessions() {
@@ -515,6 +565,9 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             setPermissionMode(event.permissionMode);
           } else if (event.subtype === 'status') {
             setPermissionMode(event.permissionMode);
+          } else if (event.subtype === 'compact_boundary') {
+            forgetContextUsage();
+            void refreshContextUsage();
           } else if (event.subtype === 'bridge_state') {
             handleBridgeState(event);
           } else if (event.subtype === 'background_tasks_changed' && Array.isArray(event.tasks)) {
@@ -541,6 +594,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           break;
         case 'assistant':
           handleAssistant(event.message);
+          trackContextUsage(event);
           break;
         case 'user': {
           // set_model などの結果は、利用者のメッセージの形で届く
@@ -554,10 +608,13 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             const sent = replaying ? -1 : awaitingEcho.indexOf(content);
             if (sent >= 0) {
               awaitingEcho.splice(0, sent + 1);
+              // 先に届いた result は、Claude が自分で始めたターンのものだった。このメッセージの応答はこれから始まる
+              if (sent < answeredUnechoed) host.setBusy(++outstanding > 0);
+              answeredUnechoed = Math.max(0, answeredUnechoed - sent - 1);
             } else {
               const text = userText(content);
               const earlier = sentBefore.indexOf(content);
-              if (earlier >= 0) sentBefore.splice(earlier, 1);
+              if (earlier >= 0) sentBefore.splice(0, earlier + 1);
               if (text) {
                 host.push({ kind: 'user', text });
                 if (earlier < 0) outstanding++;
@@ -592,6 +649,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         // /clear で会話が始め直された。この後の init イベントで新しいセッション ID が届く
         case 'conversation_reset':
           host.clear();
+          forgetContextUsage();
           host.note('(conversation cleared)');
           break;
         case 'control_request':
@@ -614,10 +672,22 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
             typeof window?.utilization === 'number' ? `${label} ${Math.round(window.utilization * 100)}%` : null;
           const parts = [part('5h', windows?.five_hour), part('7d', windows?.seven_day)].filter(Boolean);
           if (parts.length) host.setUsage(parts.join(' · '));
+          const limits = ([['5h', windows?.five_hour, 300], ['7d', windows?.seven_day, 10080]] as const).flatMap(([label, window, durationMinutes]) =>
+            typeof window?.utilization === 'number'
+              ? [{ label, usedPercent: window.utilization * 100, resetsAt: typeof window.resetsAt === 'number' ? window.resetsAt : null, durationMinutes }]
+              : [],
+          );
+          if (limits.length) host.setRateLimits?.(limits);
           break;
         }
         case 'result': {
-          outstanding = Math.max(0, outstanding - 1);
+          // 応答中に届いたメッセージは今のターンに入り、result は 1 回しか届かない (2.1.358 で確認)。
+          // 写しが届いたものは読まれているので、この result より後に終わりを待つのは、写しがまだのものだけ
+          outstanding = Math.max(0, Math.min(outstanding - 1, awaitingEcho.length - answeredUnechoed + sentBefore.length));
+          if (outstanding === 0) {
+            answeredUnechoed = awaitingEcho.length;
+            sentBefore.length = 0;
+          }
           host.setBusy(options.persistent ? outstanding > 0 : false);
           // 中止を求めたが、その前にターンが終わっていた時 (success) は中止扱いにしない
           const interrupted = interrupting && event.subtype !== 'success';
@@ -644,6 +714,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           } else if (event.is_error) {
             host.note(stringifyContent(event.result ?? event.errors ?? 'error'), 'error');
           }
+          void refreshContextUsage();
           break;
         }
       }
@@ -664,6 +735,7 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
         const index = awaitingEcho.lastIndexOf(text);
         if (index >= 0) {
           awaitingEcho.splice(index, 1);
+          answeredUnechoed = Math.min(answeredUnechoed, awaitingEcho.length);
           outstanding = Math.max(0, outstanding - 1);
         }
       }
